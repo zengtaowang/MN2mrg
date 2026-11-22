@@ -51,6 +51,7 @@ Imports:
     shinyFiles,
     shinyjs,
     stringr,
+    tidyr,
     vpc,
     withr,
     yaml,

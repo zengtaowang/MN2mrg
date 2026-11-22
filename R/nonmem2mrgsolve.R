@@ -554,7 +554,7 @@ nonmem2mrgsolve <- function(ctlFile, extFile = NULL, nmext = FALSE) {
 #' Coerce a value to numeric, silently returning NA on failure
 #'
 #' Wrapper around `as.numeric(as.character(.x))` that suppresses the coercion
-#' warning. Used inside [verify_translation()] when normalising a NONMEM dataset
+#' warning. Used inside [verify_nonmem_translation()] when normalising a NONMEM dataset
 #' before merging with mrgsolve simulation output.
 #'
 #' @param .x A vector to coerce.
@@ -573,7 +573,7 @@ convert_numeric <- function(.x) {
 #'
 #' NONMEM treats missing values as zero when reading a dataset. This helper
 #' mirrors that behaviour after a numeric coercion has produced NAs. Used in
-#' [verify_translation()] on every dataset column before comparison with the
+#' [verify_nonmem_translation()] on every dataset column before comparison with the
 #' NONMEM table output.
 #'
 #' @param .x A vector.
@@ -585,7 +585,7 @@ convert_zero <- function(.x) {
   ifelse(is.na(.x), 0, .x)
 }
 
-#' Verify a translated mrgsolve model against NONMEM PRED/IPRED output
+#' Verify a translated NONMEM model against NONMEM PRED/IPRED output
 #'
 #' Read a NONMEM dataset and its post-fit table file, simulate the
 #' translated mrgsolve model against the dataset, and produce a diagnostic
@@ -594,7 +594,7 @@ convert_zero <- function(.x) {
 #' censored observations via `censor_filter` so that their placeholder
 #' NONMEM PRED/IPRED do not appear as false mismatches. Used from the
 #' verification tab of the Shiny app to give the user a visual go/no-go on
-#' each translation.
+#' each translation. For a Monolix project use [verify_monolix_translation()].
 #'
 #' @param model Character. Either a path to an existing mrgsolve `.cpp`
 #'   file or a character vector holding the model source; in the latter
@@ -622,7 +622,7 @@ convert_zero <- function(.x) {
 #'   `message` (character vector describing the outcome).
 #'
 #' @export
-verify_translation <- function(model, dataset, table, table2 = NULL, filters,
+verify_nonmem_translation <- function(model, dataset, table, table2 = NULL, filters,
                         ignore_chars = character(0), ignore_nonnumeric = FALSE,
                         censor_filter = NULL) {
 
