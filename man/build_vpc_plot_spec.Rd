@@ -8,12 +8,13 @@ build_vpc_plot_spec(plot_params = list())
 }
 \arguments{
 \item{plot_params}{Named list. Recognised keys: \code{title}, \code{time_column},
-\code{sim_column}, \code{cmt}, \code{lloq}, \code{stratify} (named list of
+\code{sim_column}, \code{lloq}, \code{stratify} (named list of
 \code{col_name -> list(type, method, breaks)} where \code{type} is
 \code{"categorical"} or \code{"continuous"}, \code{method} is \code{"median"}, \code{"quartile"},
 or \code{"customized"}, and \code{breaks} is a numeric vector for the customized
 case), \code{scales}, \code{logY}, \code{predCorr}, \code{pi}, \code{ci}, \code{bins}, \code{custom_bins},
-\code{obsdv}, \code{pici}, \code{censor}, \code{smooth}, \code{x_label}, \code{y_label}, \code{xlim},
+\code{obsdv} (show the observed points), \code{pici} (show the observed 5th/95th
+percentile lines), \code{censor}, \code{smooth}, \code{x_label}, \code{y_label}, \code{xlim},
 \code{ylim}, \code{x_breaks}, \code{y_breaks}, \code{pi_fill}, \code{med_fill}, \code{axis_text_size},
 \code{axis_title_size}, \code{strip_text_size}, \code{show_legend}, \code{strip_labels}
 (named list: stratification variable to a list of \verb{old level = new label}).}
