@@ -18,7 +18,8 @@ local({
     "parse_mlx_dataset_filters", "parse_nonmem_datafile",
     "parse_numeric_values",
     "prepare_monolix_dataset", "resolve_lib_model_path",
-    "run_forest_job", "setup_forest_dir", "validate_bootstrap_thetas",
+    "run_forest_job", "setup_forest_dir", "stratify_vpc_data",
+    "validate_bootstrap_thetas",
     "vpc_sge_log_dir", "zip_forest_bundle"
   )
   list2env(mget(internal_fns, envir = asNamespace("MN2mrg")),
@@ -783,6 +784,9 @@ ui <- dashboardPage(
                       column(2, checkboxInput("vpc_show_legend", "Show Legend", value = TRUE))
                     ),
                     fluidRow(
+                      column(12, textInput("vpc_plot_title", "Plot Title:", value = "", placeholder = "optional, e.g., VPC for DVID 2"))
+                    ),
+                    fluidRow(
                       column(6, textInput("vpc_x_label", "X-axis Label:", value = "Time (hours)", placeholder = "e.g., Time (hours)")),
                       column(6, textInput("vpc_y_label", "Y-axis Label:", value = "Concentration (ng/mL)", placeholder = "e.g., Concentration (ng/mL)"))
                     ),
@@ -1147,6 +1151,7 @@ server <- function(input, output, session) {
     vpc_dataset = NULL,
     vpc_dataset_prepared = FALSE,
     vpc_sim_results = NULL,
+    vpc_strip_obs = NULL,
     vpc_current_plot = NULL,
     vpc_available_dvids = NULL,
     vpc_potential_stratify_vars = NULL,  # Covariates included in simulation for potential stratification
@@ -3186,103 +3191,19 @@ server <- function(input, output, session) {
       # Check if censored data handling is needed (based on LLOQ)
       has_censored_data <- !is.null(lloq_value) && !is.na(lloq_value)
       
-      # Process stratification variables (handle both categorical and continuous)
-      stratify_var_final <- c()
-      
-      if (!is.null(stratify_vars) && length(stratify_vars) > 0) {
-        for (i in seq_along(stratify_vars)) {
-          var_name <- stratify_vars[i]
-          
-          # Get covariate type and binning method from dynamic inputs
-          cov_type <- input[[paste0("vpc_cov_type_", i)]]
-          bin_method <- input[[paste0("vpc_cov_bin_", i)]]
-          custom_breaks_str <- input[[paste0("vpc_cov_breaks_", i)]]
-          
-          # Default to categorical if type not yet set (UI not rendered yet)
-          if (is.null(cov_type)) cov_type <- "categorical"
-          
-          if (cov_type == "continuous" && var_name %in% names(obs_data) && is.numeric(obs_data[[var_name]])) {
-            # Continuous covariate - apply binning
-            binned_col <- paste0(var_name, "_f")
-            
-            # Get distinct subject-level covariate values
-            x_ref <- obs_data %>% 
-              distinct(ID, .keep_all = TRUE) %>% 
-              pull(!!sym(var_name))
-            
-            # Get min and max for breaks
-            min_val <- floor(min(x_ref, na.rm = TRUE))
-            max_val <- ceiling(max(x_ref, na.rm = TRUE))
-            
-            # Determine breaks based on method
-            if (is.null(bin_method)) bin_method <- "median"
-            
-            if (bin_method == "median") {
-              med_val <- median(x_ref, na.rm = TRUE)
-              breaks <- c(min_val, med_val, max_val)
-            } else if (bin_method == "quartile") {
-              q_vals <- quantile(x_ref, probs = c(0.25, 0.5, 0.75), na.rm = TRUE)
-              breaks <- c(min_val, q_vals, max_val)
-            } else if (bin_method == "customized") {
-              # Parse custom breaks from user input
-              if (!is.null(custom_breaks_str) && custom_breaks_str != "") {
-                custom_breaks <- as.numeric(unlist(strsplit(gsub(" ", "", custom_breaks_str), ",")))
-                custom_breaks <- custom_breaks[!is.na(custom_breaks)]
-                if (length(custom_breaks) > 0) {
-                  breaks <- c(min_val, sort(custom_breaks), max_val)
-                } else {
-                  breaks <- c(min_val, median(x_ref, na.rm = TRUE), max_val)
-                }
-              } else {
-                breaks <- c(min_val, median(x_ref, na.rm = TRUE), max_val)
-              }
-            } else {
-              breaks <- c(min_val, median(x_ref, na.rm = TRUE), max_val)
-            }
-            
-            # Apply cut to both datasets
-            obs_data[[binned_col]] <- cut(obs_data[[var_name]], 
-                                          breaks = breaks, 
-                                          include.lowest = TRUE)
-            sim_data[[binned_col]] <- cut(sim_data[[var_name]], 
-                                          breaks = breaks, 
-                                          include.lowest = TRUE)
-            
-            stratify_var_final <- c(stratify_var_final, binned_col)
-          } else {
-            # Categorical covariate - use as is
-            stratify_var_final <- c(stratify_var_final, var_name)
-          }
-        }
-      }
-      
-      # If no valid stratification variables, set to NULL
-      if (length(stratify_var_final) == 0) {
-        stratify_var_final <- NULL
-      }
-
-      # Decode numeric categorical stratification columns back to original labels
-      # (they were encoded to numeric earlier for mrgsolve; labels needed for strip names)
-      cat_all_cats <- model_data$vpc_cat_covariate_all_categories
-      if (!is.null(stratify_var_final) && !is.null(cat_all_cats) && length(cat_all_cats) > 0) {
-        for (var_name in stratify_var_final) {
-          if (var_name %in% names(cat_all_cats)) {
-            all_cats <- cat_all_cats[[var_name]]
-            decode_cat <- function(x) {
-              idx <- as.integer(x) + 1L
-              ifelse(is.na(idx) | idx < 1L | idx > length(all_cats), as.character(x), all_cats[idx])
-            }
-            obs_data[[var_name]] <- decode_cat(obs_data[[var_name]])
-            sim_data[[var_name]] <- decode_cat(sim_data[[var_name]])
-          }
-        }
-      }
+      # Binned and decoded copy of the observations, only to list the strip-label
+      # levels in the editor; the plot bins and decodes with the same package
+      # code inside render_vpc_plot().
+      strat_spec <- vpc_spec_from_yaml(
+        list(plots = list(vpc1 = list(stratify = vpc_stratify_section()))), "vpc1")$stratify
+      model_data$vpc_strip_obs <- stratify_vpc_data(
+        obs_data, sim_data, strat_spec,
+        model_data$vpc_cat_covariate_all_categories)$obs
 
       # Store processed data for plot rendering
       model_data$vpc_sim_data <- sim_data
       model_data$vpc_obs_data <- obs_data
       model_data$vpc_has_censored_data <- has_censored_data
-      model_data$vpc_stratify_vars <- stratify_var_final
       model_data$vpc_lloq_value <- lloq_value
       model_data$vpc_selected_dvid <- selected_dvid
       
@@ -3353,9 +3274,9 @@ server <- function(input, output, session) {
   output$vpc_strip_names_ui <- renderUI({
     strat_vars <- input$vpc_stratify_vars
     if (is.null(strat_vars) || length(strat_vars) == 0) return(NULL)
-    if (is.null(model_data$vpc_obs_data)) return(NULL)
+    if (is.null(model_data$vpc_strip_obs)) return(NULL)
 
-    obs_data <- model_data$vpc_obs_data
+    obs_data <- model_data$vpc_strip_obs
 
     panels <- lapply(seq_along(strat_vars), function(i) {
       var_name    <- strat_vars[i]
@@ -3402,54 +3323,11 @@ server <- function(input, output, session) {
       return()
     }
 
-    sim_data          <- model_data$vpc_sim_data
-    obs_data          <- model_data$vpc_obs_data
-    stratify_var_final <- model_data$vpc_stratify_vars
-    if (is.null(stratify_var_final) || length(stratify_var_final) == 0 ||
-        all(stratify_var_final == "")) {
-      stratify_var_final <- NULL
-    }
+    sim_data <- model_data$vpc_sim_data
+    obs_data <- model_data$vpc_obs_data
 
-    # Apply custom strip label overrides (data already decoded by generate_vpc_plot step)
-    strat_orig <- input$vpc_stratify_vars
-    if (!is.null(stratify_var_final) && !is.null(strat_orig)) {
-      for (i in seq_along(strat_orig)) {
-        var_name   <- strat_orig[i]
-        binned_col <- paste0(var_name, "_f")
-        eff_col    <- if (binned_col %in% stratify_var_final) binned_col else var_name
-        if (!eff_col %in% names(obs_data)) next
-
-        lvls <- sort(unique(as.character(obs_data[[eff_col]])))
-        lvls <- lvls[!is.na(lvls) & lvls != "NA"]
-
-        for (j in seq_along(lvls)) {
-          custom_label <- input[[paste0("vpc_strip_", make.names(var_name), "_", j)]]
-          if (!is.null(custom_label) && nchar(trimws(custom_label)) > 0 &&
-              custom_label != lvls[j]) {
-            obs_data[[eff_col]] <- ifelse(
-              as.character(obs_data[[eff_col]]) == lvls[j],
-              custom_label, as.character(obs_data[[eff_col]]))
-            sim_data[[eff_col]] <- ifelse(
-              as.character(sim_data[[eff_col]]) == lvls[j],
-              custom_label, as.character(sim_data[[eff_col]]))
-          }
-        }
-      }
-    }
-
-    # PI/CI from percentage selectors
-    pi_pct  <- as.numeric(input$vpc_pi_percent)
-    ci_pct  <- as.numeric(input$vpc_ci_percent)
-    pi_vals <- c((1 - pi_pct/100) / 2, 1 - (1 - pi_pct/100) / 2)
-    ci_vals <- c((1 - ci_pct/100) / 2, 1 - (1 - ci_pct/100) / 2)
-
-    # Axis limits
-    xlim_vals <- c(input$vpc_xmin, input$vpc_xmax)
-    ylim_vals <- c(input$vpc_ymin, input$vpc_ymax)
-
-    # Resolve bins — early return for incomplete customized input
-    bin_val <- input$vpc_bin_method
-    if (bin_val == "customized") {
+    # Resolve bins -- early return for incomplete customized input
+    if (identical(input$vpc_bin_method, "customized")) {
       custom_str <- input$vpc_custom_bins
       if (!is.null(custom_str) && nchar(trimws(custom_str)) > 0) {
         parsed <- suppressWarnings(
@@ -3460,7 +3338,6 @@ server <- function(input, output, session) {
           text(0.5, 0.5, "Please enter at least 2 bin values (e.g., 0, 100, 500, 1000)", cex = 1.2)
           return()
         }
-        bin_val <- parsed
       } else {
         plot.new()
         text(0.5, 0.5, "Please enter custom bin values (e.g., 0, 100, 500, 1000)", cex = 1.2)
@@ -3468,61 +3345,25 @@ server <- function(input, output, session) {
       }
     }
 
-    # Stratify spec: columns already binned + decoded → treat all as categorical
-    stratify_cfg <- if (!is.null(stratify_var_final)) {
-      setNames(lapply(stratify_var_final, function(v) list(type = "categorical")),
-               stratify_var_final)
-    } else {
-      list()
-    }
+    # The plot is built from the same description the YAML carries, so the
+    # in-app plot is the plot the downloaded script makes.
+    entry <- build_vpc_plot_entry()
+    entry$dvid <- NULL   # obs/sim above are already reduced to the selected DVID
+    vpcspec <- list(
+      plots           = list(vpc1 = entry),
+      pi_fill         = "steelblue3",
+      med_fill        = "grey60",
+      `axis.text`     = 11,
+      `axis.title`    = 11,
+      `strip.text`    = 11
+    )
+    vpc_spec <- vpc_spec_from_yaml(vpcspec, "vpc1")
+    vpc_spec$lloq   <- model_data$vpc_lloq_value
+    vpc_spec$censor <- isTRUE(model_data$vpc_has_censored_data)
 
-    # Build plot title
-    plot_title <- paste0("VPC for DVID ", model_data$vpc_selected_dvid)
-    if (!is.null(stratify_var_final) && length(stratify_var_final) > 0) {
-      plot_title <- paste0(plot_title,
-                           " (stratified by ", paste(stratify_var_final, collapse = ", "), ")")
-    }
-
-    vpc_spec <- build_vpc_plot_spec(list(
-      title       = plot_title,
-      time_column = if (isTRUE(input$vpc_tad_axis)) "TAD" else "TIME",
-      logY     = isTRUE(input$vpc_log_y),
-      predCorr = isTRUE(input$vpc_pred_corr),
-      smooth   = isTRUE(input$vpc_smooth),
-      lloq     = model_data$vpc_lloq_value,
-      censor   = isTRUE(model_data$vpc_has_censored_data),
-      show_legend = isTRUE(input$vpc_show_legend %||% TRUE),
-      pi       = pi_vals,
-      ci       = ci_vals,
-      bins     = bin_val,
-      scales   = input$vpc_scales %||% "free_x",
-      stratify = stratify_cfg,
-      x_label  = if (!is.null(input$vpc_x_label) && nchar(trimws(input$vpc_x_label)) > 0)
-                   input$vpc_x_label else "Time",
-      y_label  = if (!is.null(input$vpc_y_label) && nchar(trimws(input$vpc_y_label)) > 0)
-                   input$vpc_y_label else "Concentration",
-      xlim     = if (!all(is.na(xlim_vals))) xlim_vals else NULL,
-      ylim     = if (!all(is.na(ylim_vals))) ylim_vals else NULL,
-      x_breaks = {
-        xb <- trimws(input$vpc_x_breaks %||% "")
-        if (nchar(xb) > 0) {
-          parsed <- suppressWarnings(as.numeric(unlist(strsplit(gsub(" ", "", xb), ","))))
-          sort(parsed[!is.na(parsed)])
-        } else NULL
-      },
-      y_breaks = {
-        yb <- trimws(input$vpc_y_breaks %||% "")
-        if (nchar(yb) > 0) {
-          parsed <- suppressWarnings(as.numeric(unlist(strsplit(gsub(" ", "", yb), ","))))
-          sort(parsed[!is.na(parsed)])
-        } else NULL
-      }
-    ))
-
-    # Data already decoded → pass NULL cat_all_cats to skip decode in render_vpc_plot
     final_plot <- render_vpc_plot(obs_data, sim_data, vpc_spec,
                                   dataspec                    = NULL,
-                                  cat_covariate_all_categories = NULL)
+                                  cat_covariate_all_categories = model_data$vpc_cat_covariate_all_categories)
 
     # Extract bin breaks for the customized binning UI (ggplot only, not cowplot grid)
     if (input$vpc_bin_method != "customized" && inherits(final_plot, "gg")) {
@@ -3570,69 +3411,143 @@ server <- function(input, output, session) {
     }
   }
 
+  # ---- Plot entry shared by the YAML writer and the in-app plot ---------------
+  # One description of the plot (the YAML `plots$vpc1` entry) built from the
+  # inputs. vpc_spec_from_yaml() turns it into the spec render_vpc_plot() uses,
+  # in the app and in the downloaded script alike.
+
+  # Stratifiers in the YAML format: categorical -> NULL (`var: ~`); continuous ->
+  # numeric cut points, or "median" / "quartiles".
+  vpc_stratify_section <- function() {
+    strat_vars <- input$vpc_stratify_vars
+    if (is.null(strat_vars) || length(strat_vars) == 0) return(NULL)
+    section <- list()
+    for (i in seq_along(strat_vars)) {
+      var_name <- strat_vars[i]
+      cov_type <- input[[paste0("vpc_cov_type_", i)]] %||% "categorical"
+      if (cov_type == "continuous") {
+        bin_method <- input[[paste0("vpc_cov_bin_", i)]] %||% "median"
+        if (bin_method == "customized") {
+          breaks_str <- input[[paste0("vpc_cov_breaks_", i)]] %||% ""
+          breaks <- suppressWarnings(
+            as.numeric(unlist(strsplit(gsub(" ", "", breaks_str), ",")))
+          )
+          breaks <- breaks[!is.na(breaks)]
+          section[[var_name]] <- if (length(breaks) > 0) breaks else "median"
+        } else if (bin_method == "quartile") {
+          section[[var_name]] <- "quartiles"
+        } else {
+          section[[var_name]] <- "median"
+        }
+      } else {
+        section <- c(section, setNames(list(NULL), var_name))
+      }
+    }
+    section
+  }
+
+  # Custom facet strip labels typed in the Strip Label editor. Keys are the
+  # level strings the plot shows (after binning and decoding), values the
+  # display labels.
+  vpc_strip_labels <- function() {
+    strat_vars <- input$vpc_stratify_vars
+    snap <- model_data$vpc_strip_obs
+    if (is.null(strat_vars) || length(strat_vars) == 0 || is.null(snap)) return(NULL)
+    out <- list()
+    for (i in seq_along(strat_vars)) {
+      var_name   <- strat_vars[i]
+      binned_col <- paste0(var_name, "_f")
+      eff_col    <- if (binned_col %in% names(snap)) binned_col else var_name
+      if (!eff_col %in% names(snap)) next
+      lvls <- sort(unique(as.character(snap[[eff_col]])))
+      lvls <- lvls[!is.na(lvls) & lvls != "NA"]
+      var_labels <- list()
+      for (j in seq_along(lvls)) {
+        custom <- input[[paste0("vpc_strip_", make.names(var_name), "_", j)]]
+        if (!is.null(custom) && nchar(trimws(custom)) > 0 && custom != lvls[j])
+          var_labels[[lvls[j]]] <- custom
+      }
+      if (length(var_labels) > 0) out[[var_name]] <- var_labels
+    }
+    if (length(out) > 0) out else NULL
+  }
+
+  build_vpc_plot_entry <- function() {
+    pi_pct  <- as.numeric(input$vpc_pi_percent)
+    ci_pct  <- as.numeric(input$vpc_ci_percent)
+    pi_vals <- c((1 - pi_pct/100) / 2, 1 - (1 - pi_pct/100) / 2)
+    ci_vals <- c((1 - ci_pct/100) / 2, 1 - (1 - ci_pct/100) / 2)
+    lloq_val <- if (is.na(input$vpc_lloq)) NULL else input$vpc_lloq
+    dvid_val <- tryCatch(
+      { v <- as.integer(input$vpc_dvid_select); if (is.na(v)) NULL else v },
+      warning = function(w) NULL, error = function(e) NULL
+    )
+    stratify_section     <- vpc_stratify_section()
+    strip_labels_section <- vpc_strip_labels()
+    list(
+      title       = trimws(input$vpc_plot_title %||% ""),
+      time_column = if (isTRUE(input$vpc_tad_axis)) "TAD" else "TIME",
+      sim_column  = "Y",
+      dvid        = dvid_val,
+      cmt         = 0,
+      lloq        = lloq_val,
+      stratify    = stratify_section,
+      scales      = input$vpc_scales %||% "free_x",
+      logY        = isTRUE(input$vpc_log_y),
+      predCorr    = isTRUE(input$vpc_pred_corr),
+      smooth      = isTRUE(input$vpc_smooth),
+      pi          = pi_vals,
+      ci          = ci_vals,
+      bins        = {
+        bm <- input$vpc_bin_method %||% "jenks"
+        if (bm == "customized") {
+          cs <- trimws(input$vpc_custom_bins %||% "")
+          parsed <- suppressWarnings(as.numeric(unlist(strsplit(gsub(" ", "", cs), ","))))
+          parsed <- parsed[!is.na(parsed)]
+          if (length(parsed) >= 2) as.list(parsed) else "jenks"
+        } else bm
+      },
+      obsdv       = TRUE,
+      pici        = TRUE,
+      censor      = !is.null(lloq_val),
+      x_label     = if (!is.null(input$vpc_x_label) && nchar(trimws(input$vpc_x_label)) > 0)
+                      input$vpc_x_label else NULL,
+      y_label     = if (!is.null(input$vpc_y_label) && nchar(trimws(input$vpc_y_label)) > 0)
+                      input$vpc_y_label else NULL,
+      xlim        = {
+        xmn <- input$vpc_xmin; xmx <- input$vpc_xmax
+        if (!is.na(xmn) || !is.na(xmx))
+          list(if (is.na(xmn)) NULL else xmn, if (is.na(xmx)) NULL else xmx)
+      },
+      ylim        = {
+        ymn <- input$vpc_ymin; ymx <- input$vpc_ymax
+        if (!is.na(ymn) || !is.na(ymx))
+          list(if (is.na(ymn)) NULL else ymn, if (is.na(ymx)) NULL else ymx)
+      },
+      x_breaks    = {
+        xb <- trimws(input$vpc_x_breaks %||% "")
+        if (nchar(xb) > 0) {
+          parsed <- suppressWarnings(as.numeric(unlist(strsplit(gsub(" ", "", xb), ","))))
+          parsed <- sort(parsed[!is.na(parsed)])
+          if (length(parsed) > 0) as.list(parsed) else NULL
+        } else NULL
+      },
+      y_breaks    = {
+        yb <- trimws(input$vpc_y_breaks %||% "")
+        if (nchar(yb) > 0) {
+          parsed <- suppressWarnings(as.numeric(unlist(strsplit(gsub(" ", "", yb), ","))))
+          parsed <- sort(parsed[!is.na(parsed)])
+          if (length(parsed) > 0) as.list(parsed) else NULL
+        } else NULL
+      },
+      strip_labels = strip_labels_section,
+      show_legend  = isTRUE(input$vpc_show_legend %||% TRUE)
+    )
+  }
+
   # Download VPC YAML config (Mike's vpc.yaml format for standalone reproducibility)
   # Shared by download_vpc_yaml and download_vpc_bundle so both stay in sync.
   build_vpc_yaml_spec <- function() {
-      pi_pct  <- as.numeric(input$vpc_pi_percent)
-      ci_pct  <- as.numeric(input$vpc_ci_percent)
-      pi_vals <- c((1 - pi_pct/100) / 2, 1 - (1 - pi_pct/100) / 2)
-      ci_vals <- c((1 - ci_pct/100) / 2, 1 - (1 - ci_pct/100) / 2)
-      lloq_val <- if (is.na(input$vpc_lloq)) NULL else input$vpc_lloq
-
-      # Build stratify section in Mike's yaml format:
-      #   categorical -> NULL (yaml: "var: ~")
-      #   continuous  -> numeric cutpoints or "median"/"quartiles" string
-      strat_vars <- input$vpc_stratify_vars
-      stratify_section <- NULL
-      if (!is.null(strat_vars) && length(strat_vars) > 0) {
-        stratify_section <- list()
-        for (i in seq_along(strat_vars)) {
-          var_name   <- strat_vars[i]
-          cov_type   <- input[[paste0("vpc_cov_type_", i)]] %||% "categorical"
-          if (cov_type == "continuous") {
-            bin_method <- input[[paste0("vpc_cov_bin_", i)]] %||% "median"
-            if (bin_method == "customized") {
-              breaks_str <- input[[paste0("vpc_cov_breaks_", i)]] %||% ""
-              breaks <- suppressWarnings(
-                as.numeric(unlist(strsplit(gsub(" ", "", breaks_str), ",")))
-              )
-              breaks <- breaks[!is.na(breaks)]
-              stratify_section[[var_name]] <- if (length(breaks) > 0) breaks else "median"
-            } else if (bin_method == "quartile") {
-              stratify_section[[var_name]] <- "quartiles"
-            } else {
-              stratify_section[[var_name]] <- "median"
-            }
-          } else {
-            stratify_section <- c(stratify_section, setNames(list(NULL), var_name))
-          }
-        }
-      }
-
-      # Collect custom facet strip label overrides set via the Strip Label UI.
-      # Keys are the original level strings; values are the display labels.
-      strip_labels_section <- NULL
-      if (!is.null(strat_vars) && length(strat_vars) > 0 && !is.null(model_data$vpc_obs_data)) {
-        obs_snap <- model_data$vpc_obs_data
-        sl <- list()
-        for (i in seq_along(strat_vars)) {
-          var_name   <- strat_vars[i]
-          binned_col <- paste0(var_name, "_f")
-          eff_col    <- if (binned_col %in% names(obs_snap)) binned_col else var_name
-          if (!eff_col %in% names(obs_snap)) next
-          lvls <- sort(unique(as.character(obs_snap[[eff_col]])))
-          lvls <- lvls[!is.na(lvls) & lvls != "NA"]
-          var_labels <- list()
-          for (j in seq_along(lvls)) {
-            custom <- input[[paste0("vpc_strip_", make.names(var_name), "_", j)]]
-            if (!is.null(custom) && nchar(trimws(custom)) > 0 && custom != lvls[j])
-              var_labels[[lvls[j]]] <- custom
-          }
-          if (length(var_labels) > 0) sl[[var_name]] <- var_labels
-        }
-        if (length(sl) > 0) strip_labels_section <- sl
-      }
-
       is_nonmem <- (input$vpc_data_source == "nonmem")
 
       input_file <- if (is_nonmem) {
@@ -3640,11 +3555,6 @@ server <- function(input, output, session) {
       } else {
         tryCatch(getData()$dataFile %||% "", error = function(e) "")
       }
-
-      dvid_val <- tryCatch(
-        { v <- as.integer(input$vpc_dvid_select); if (is.na(v)) NULL else v },
-        warning = function(w) NULL, error = function(e) NULL
-      )
 
       # column_map: for NONMEM from UI selectors; for Monolix from getData() headerTypes
       vpc_column_map <- if (is_nonmem) {
@@ -3795,67 +3705,7 @@ server <- function(input, output, session) {
         pi_fill          = "steelblue3",
         med_fill         = "grey60",
         quarto_output    = FALSE,
-        plots = list(
-          vpc1 = list(
-            title       = "",
-            time_column = if (isTRUE(input$vpc_tad_axis)) "TAD" else "TIME",
-            sim_column  = "Y",
-            dvid        = dvid_val,
-            cmt         = 0,
-            lloq        = lloq_val,
-            stratify    = stratify_section,
-            scales      = input$vpc_scales %||% "free_x",
-            logY        = isTRUE(input$vpc_log_y),
-            predCorr    = isTRUE(input$vpc_pred_corr),
-            smooth      = isTRUE(input$vpc_smooth),
-            pi          = pi_vals,
-            ci          = ci_vals,
-            bins        = {
-              bm <- input$vpc_bin_method %||% "jenks"
-              if (bm == "customized") {
-                cs <- trimws(input$vpc_custom_bins %||% "")
-                parsed <- suppressWarnings(as.numeric(unlist(strsplit(gsub(" ", "", cs), ","))))
-                parsed <- parsed[!is.na(parsed)]
-                if (length(parsed) >= 2) as.list(parsed) else "jenks"
-              } else bm
-            },
-            obsdv       = TRUE,
-            pici        = TRUE,
-            censor      = !is.null(lloq_val),
-            x_label     = if (!is.null(input$vpc_x_label) && nchar(trimws(input$vpc_x_label)) > 0)
-                            input$vpc_x_label else NULL,
-            y_label     = if (!is.null(input$vpc_y_label) && nchar(trimws(input$vpc_y_label)) > 0)
-                            input$vpc_y_label else NULL,
-            xlim        = {
-              xmn <- input$vpc_xmin; xmx <- input$vpc_xmax
-              if (!is.na(xmn) || !is.na(xmx))
-                list(if (is.na(xmn)) NULL else xmn, if (is.na(xmx)) NULL else xmx)
-            },
-            ylim        = {
-              ymn <- input$vpc_ymin; ymx <- input$vpc_ymax
-              if (!is.na(ymn) || !is.na(ymx))
-                list(if (is.na(ymn)) NULL else ymn, if (is.na(ymx)) NULL else ymx)
-            },
-            x_breaks    = {
-              xb <- trimws(input$vpc_x_breaks %||% "")
-              if (nchar(xb) > 0) {
-                parsed <- suppressWarnings(as.numeric(unlist(strsplit(gsub(" ", "", xb), ","))))
-                parsed <- sort(parsed[!is.na(parsed)])
-                if (length(parsed) > 0) as.list(parsed) else NULL
-              } else NULL
-            },
-            y_breaks    = {
-              yb <- trimws(input$vpc_y_breaks %||% "")
-              if (nchar(yb) > 0) {
-                parsed <- suppressWarnings(as.numeric(unlist(strsplit(gsub(" ", "", yb), ","))))
-                parsed <- sort(parsed[!is.na(parsed)])
-                if (length(parsed) > 0) as.list(parsed) else NULL
-              } else NULL
-            },
-            strip_labels = strip_labels_section,
-            show_legend  = isTRUE(input$vpc_show_legend %||% TRUE)
-          )
-        )
+        plots = list(vpc1 = build_vpc_plot_entry())
       ), nm_ig_yaml, if (!is_nonmem) list(
         monolix_project = normalizePath(model_data$mlxtran_path, mustWork = FALSE),
         monolix_path    = input$monolix_path

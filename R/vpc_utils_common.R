@@ -645,6 +645,84 @@ vpc_spec_from_yaml <- function(vpcspec, plot_name) {
 }
 
 
+#' Bin and decode the stratification covariates of a VPC
+#'
+#' Apply the stratification part of a VPC spec to the observation and
+#' simulation frames: cut each continuous covariate into bins (median,
+#' quartile or customised breaks, from one value per subject) and decode
+#' numeric categorical codes back to their labels. The same code serves
+#' [render_vpc_plot()] and the app's strip-label editor, so the bins the
+#' user sees are the bins the plot uses.
+#'
+#' @param obs,sim Data frames of observations and simulations (already
+#'   filtered to the plotted DVID).
+#' @param stratify Named list from a VPC spec: one entry per covariate with
+#'   `type` (`"categorical"` or `"continuous"`), and for continuous ones
+#'   `method` and `breaks`.
+#' @param cat_covariate_all_categories Named list for decoding numeric
+#'   categoricals, or `NULL` to skip.
+#'
+#' @return A list with `obs`, `sim` and `stratify` (names of the columns to
+#'   stratify by, binned ones suffixed `_f`; `NULL` if there are none).
+#'
+#' @keywords internal
+stratify_vpc_data <- function(obs, sim, stratify = list(),
+                              cat_covariate_all_categories = NULL) {
+  stratify_cfg  <- stratify %||% list()
+  stratify_vars <- names(stratify_cfg)
+  stratify_final <- c()
+
+  for (var_name in stratify_vars) {
+    cfg      <- stratify_cfg[[var_name]] %||% list()
+    cov_type <- cfg$type %||% "categorical"
+
+    if (cov_type == "continuous" &&
+        var_name %in% names(obs) &&
+        is.numeric(obs[[var_name]])) {
+
+      binned_col <- paste0(var_name, "_f")
+      x_ref  <- obs %>% dplyr::distinct(ID, .keep_all = TRUE) %>% dplyr::pull(!!rlang::sym(var_name))
+      min_val <- floor(min(x_ref, na.rm = TRUE))
+      max_val <- ceiling(max(x_ref, na.rm = TRUE))
+
+      bin_method <- cfg$method %||% "median"
+      breaks <- switch(bin_method,
+        median    = c(min_val, stats::median(x_ref, na.rm = TRUE), max_val),
+        quartile  = c(min_val, stats::quantile(x_ref, probs = c(0.25, 0.5, 0.75), na.rm = TRUE), max_val),
+        customized = {
+          cb <- cfg$breaks %||% numeric(0)
+          if (length(cb) > 0) c(min_val, sort(cb), max_val)
+          else c(min_val, stats::median(x_ref, na.rm = TRUE), max_val)
+        },
+        c(min_val, stats::median(x_ref, na.rm = TRUE), max_val)
+      )
+
+      obs[[binned_col]] <- cut(obs[[var_name]], breaks = breaks, include.lowest = TRUE)
+      sim[[binned_col]] <- cut(sim[[var_name]], breaks = breaks, include.lowest = TRUE)
+      stratify_final <- c(stratify_final, binned_col)
+
+    } else {
+      # Decode numeric categoricals back to original labels for strip text
+      if (!is.null(cat_covariate_all_categories) &&
+          var_name %in% names(cat_covariate_all_categories)) {
+        all_cats <- cat_covariate_all_categories[[var_name]]
+        decode   <- function(x) {
+          idx <- as.integer(x) + 1L
+          ifelse(is.na(idx) | idx < 1L | idx > length(all_cats), as.character(x), all_cats[idx])
+        }
+        obs[[var_name]] <- decode(obs[[var_name]])
+        sim[[var_name]] <- decode(sim[[var_name]])
+      }
+      stratify_final <- c(stratify_final, var_name)
+    }
+  }
+
+  if (length(stratify_final) == 0) stratify_final <- NULL
+
+  list(obs = obs, sim = sim, stratify = stratify_final)
+}
+
+
 #' Render a VPC ggplot from prepared observation and simulation data
 #'
 #' Produce a single VPC ggplot from the observation and simulation frames
@@ -738,56 +816,11 @@ render_vpc_plot <- function(obs, sim, vpc_spec,
   ))
 
   # -- Stratification processing --
-  stratify_cfg  <- vpc_spec$stratify %||% list()
-  stratify_vars <- names(stratify_cfg)
-  stratify_final <- c()
-
-  for (var_name in stratify_vars) {
-    cfg      <- stratify_cfg[[var_name]] %||% list()
-    cov_type <- cfg$type %||% "categorical"
-
-    if (cov_type == "continuous" &&
-        var_name %in% names(obs) &&
-        is.numeric(obs[[var_name]])) {
-
-      binned_col <- paste0(var_name, "_f")
-      x_ref  <- obs %>% dplyr::distinct(ID, .keep_all = TRUE) %>% dplyr::pull(!!rlang::sym(var_name))
-      min_val <- floor(min(x_ref, na.rm = TRUE))
-      max_val <- ceiling(max(x_ref, na.rm = TRUE))
-
-      bin_method <- cfg$method %||% "median"
-      breaks <- switch(bin_method,
-        median    = c(min_val, stats::median(x_ref, na.rm = TRUE), max_val),
-        quartile  = c(min_val, stats::quantile(x_ref, probs = c(0.25, 0.5, 0.75), na.rm = TRUE), max_val),
-        customized = {
-          cb <- cfg$breaks %||% numeric(0)
-          if (length(cb) > 0) c(min_val, sort(cb), max_val)
-          else c(min_val, stats::median(x_ref, na.rm = TRUE), max_val)
-        },
-        c(min_val, stats::median(x_ref, na.rm = TRUE), max_val)
-      )
-
-      obs[[binned_col]] <- cut(obs[[var_name]], breaks = breaks, include.lowest = TRUE)
-      sim[[binned_col]] <- cut(sim[[var_name]], breaks = breaks, include.lowest = TRUE)
-      stratify_final <- c(stratify_final, binned_col)
-
-    } else {
-      # Decode numeric categoricals back to original labels for strip text
-      if (!is.null(cat_covariate_all_categories) &&
-          var_name %in% names(cat_covariate_all_categories)) {
-        all_cats <- cat_covariate_all_categories[[var_name]]
-        decode   <- function(x) {
-          idx <- as.integer(x) + 1L
-          ifelse(is.na(idx) | idx < 1L | idx > length(all_cats), as.character(x), all_cats[idx])
-        }
-        obs[[var_name]] <- decode(obs[[var_name]])
-        sim[[var_name]] <- decode(sim[[var_name]])
-      }
-      stratify_final <- c(stratify_final, var_name)
-    }
-  }
-
-  if (length(stratify_final) == 0) stratify_final <- NULL
+  strat <- stratify_vpc_data(obs, sim, vpc_spec$stratify,
+                             cat_covariate_all_categories)
+  obs <- strat$obs
+  sim <- strat$sim
+  stratify_final <- strat$stratify
 
   # Strip-label overrides apply after binning/decoding, so keys are the
   # displayed level strings.
