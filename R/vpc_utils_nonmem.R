@@ -139,3 +139,63 @@ parse_nonmem_datafile <- function(ctl_lines, ctl_dir = NULL) {
 
   normalizePath(file_token, mustWork = FALSE)
 }
+
+
+#' Read the NONMEM dataset named in a control stream
+#'
+#' Find the data file in the `$DATA` record of a NONMEM control stream, drop
+#' the rows its `IGNORE=<char>` / `IGNORE=@` options exclude, strip a leading
+#' `#` from the header and parse the file. This is the one place the app,
+#' the downloaded VPC script and [verify_nonmem_translation()] read a NONMEM
+#' dataset.
+#'
+#' The `IGNORE=(condition)` options are not applied here. They are returned
+#' as R expressions in `conditions`, because [prep_vpc_dataset()] applies
+#' them after numbering the rows by their position in the file.
+#'
+#' @param control_stream Character. Path to the NONMEM control stream
+#'   (`.mod` / `.ctl`). A relative `$DATA` path is resolved against its
+#'   folder.
+#'
+#' @return A list with `data` (a tibble; missing values `"."` read as `NA`),
+#'   `conditions` (character vector of R filter expressions from
+#'   `IGNORE=(...)`), and `data_path` (the resolved data file path).
+#'
+#' @examples
+#' \dontrun{
+#' nm   <- read_nonmem_data("run1.mod")
+#' prep <- prep_vpc_dataset(nm$data, column_map = list(ID = "ID", TIME = "TIME", DV = "DV"),
+#'                          mode = "nonmem",
+#'                          opts = list(nonmem_ignore_conditions = nm$conditions))
+#' }
+#'
+#' @export
+read_nonmem_data <- function(control_stream) {
+  if (!is.character(control_stream) || length(control_stream) != 1 ||
+      !file.exists(control_stream))
+    stop("Control stream not found: ", paste(control_stream, collapse = ", "))
+
+  ctl_lines <- readLines(control_stream, warn = FALSE)
+  data_path <- parse_nonmem_datafile(ctl_lines, ctl_dir = dirname(control_stream))
+  if (is.null(data_path))
+    stop("No $DATA record found in the control stream: ", control_stream)
+  if (!file.exists(data_path))
+    stop("Dataset not found: ", data_path)
+
+  ig        <- parse_nonmem_ignore(ctl_lines)
+  raw_lines <- readLines(data_path, warn = FALSE)
+  header_idx <- which(nchar(trimws(raw_lines)) > 0)[1]
+  if (is.na(header_idx))
+    stop("Dataset is empty: ", data_path)
+
+  header <- sub("^#", "", raw_lines[header_idx])
+  body   <- raw_lines[-seq_len(header_idx)]
+  body   <- apply_nonmem_ignore_rules(body, ig$ignore_chars, ig$ignore_nonnumeric)
+
+  list(
+    data = data.table::fread(text = paste(c(header, body), collapse = "\n"),
+                             na.strings = ".") %>% dplyr::as_tibble(),
+    conditions = ig$conditions,
+    data_path  = data_path
+  )
+}

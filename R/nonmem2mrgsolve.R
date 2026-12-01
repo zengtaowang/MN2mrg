@@ -599,19 +599,13 @@ convert_zero <- function(.x) {
 #' @param model Character. Either a path to an existing mrgsolve `.cpp`
 #'   file or a character vector holding the model source; in the latter
 #'   case the source is written to a scratch file before compilation.
-#' @param dataset Character. Path to the NONMEM input dataset (CSV; leading
-#'   `#ID` header is stripped automatically).
+#' @param control_stream Character. Path to the NONMEM control stream. The
+#'   dataset, its `IGNORE=<char>` / `IGNORE=@` rows and its `IGNORE=(...)`
+#'   conditions are all taken from its `$DATA` record, with [read_nonmem_data()].
 #' @param table Character. Path to a NONMEM table file (typically containing
 #'   PRED/IPRED and optionally ETAs).
 #' @param table2 Character or `NULL`. Path to an additional table file
 #'   whose columns are merged into `table` when supplied.
-#' @param filters Character vector of R-syntax filter expressions applied
-#'   to the dataset (typically from parsing `$DATA IGNORE=(...)`).
-#' @param ignore_chars Character vector of leading-character comment markers
-#'   whose rows should be dropped (e.g. from `$DATA IGNORE=C`).
-#' @param ignore_nonnumeric Logical. When `TRUE`, drop any row whose first
-#'   non-blank character is not numeric/sign/decimal (mirrors NONMEM's
-#'   `$DATA IGNORE=@`).
 #' @param censor_filter Character or `NULL`. A single R filter expression
 #'   identifying BQL/M3-censored rows in the table file (e.g. `"BQL == 1"`,
 #'   `"BLQ == 1"`, `"CENS != 0"`). Rows matching are excluded from the
@@ -622,8 +616,7 @@ convert_zero <- function(.x) {
 #'   `message` (character vector describing the outcome).
 #'
 #' @export
-verify_nonmem_translation <- function(model, dataset, table, table2 = NULL, filters,
-                        ignore_chars = character(0), ignore_nonnumeric = FALSE,
+verify_nonmem_translation <- function(model, control_stream, table, table2 = NULL,
                         censor_filter = NULL) {
 
   ## read MRGsolve model if it exists
@@ -646,22 +639,15 @@ verify_nonmem_translation <- function(model, dataset, table, table2 = NULL, filt
     mod <- mrgsolve::mread(tmpFile)
   }
 
-  ## read dataset if it exists -- strip leading # from header (e.g. #ID -> ID)
-  if (file.exists(dataset)) {
-    raw_lines  <- readLines(dataset, warn = FALSE)
-    header_idx <- which(nchar(trimws(raw_lines)) > 0)[1]
-    header     <- sub("^#", "", raw_lines[header_idx])
-    body       <- raw_lines[-seq_len(header_idx)]
-    ## drop NONMEM IGNORE=@ / IGNORE=<char> comment rows (see
-    ## apply_nonmem_ignore_rules() in vpc_utils.R -- shared with the VPC
-    ## dataset-prep pipeline)
-    body       <- apply_nonmem_ignore_rules(body, ignore_chars, ignore_nonnumeric)
-    tmp_csv    <- tempfile(fileext = ".csv")
-    writeLines(c(header, body), tmp_csv)
-    dat <- read.table(tmp_csv, header = TRUE, sep = ",", na = ".")
-  } else {
-    return(list(plot = NULL, message = paste(dataset, "does not exist")))
-  }
+  ## read the dataset named in the control stream ($DATA): IGNORE=<char> / IGNORE=@
+  ## rows dropped and the leading # stripped from the header (read_nonmem_data()
+  ## is shared with the VPC); the IGNORE=(condition) filters are applied below
+  nm <- tryCatch(read_nonmem_data(control_stream),
+                 error = function(e) e)
+  if (inherits(nm, "error"))
+    return(list(plot = NULL, message = conditionMessage(nm)))
+  dat     <- as.data.frame(nm$data)
+  filters <- nm$conditions
 
   ## Apply filters, if specified
   if (length(filters) > 0 && nchar(filters)[1] > 0) {

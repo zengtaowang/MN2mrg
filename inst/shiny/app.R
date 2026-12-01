@@ -10,14 +10,13 @@ library(MN2mrg)
 # --- Bind them from the namespace so the calls below stay unqualified.
 local({
   internal_fns <- c(
-    "apply_nonmem_ignore_rules",
     "build_forest_covariates", "build_forest_data_spec",
     "build_forest_endpoints", "build_forest_regimen",
     "build_forest_uncertainty", "build_forest_yaml_spec",
     "build_vpc_plot_spec", "derive_ext_from_cov",
     "get_forest_covariate_candidates", "parse_label_list",
     "parse_mlx_dataset_filters", "parse_nonmem_datafile",
-    "parse_nonmem_ignore", "parse_numeric_values",
+    "parse_numeric_values",
     "prepare_monolix_dataset", "resolve_lib_model_path",
     "run_forest_job", "setup_forest_dir", "validate_bootstrap_thetas",
     "vpc_sge_log_dir", "zip_forest_bundle"
@@ -1428,12 +1427,13 @@ server <- function(input, output, session) {
     parse_nonmem_datafile(readLines(ctl_path, warn = FALSE), ctl_dir = dirname(ctl_path))
   })
 
-  # Auto-detect IGNORE/ACCEPT filters from control stream $DATA block
-  nm_auto_filters <- reactive({
+  # The NONMEM dataset named in the control stream ($DATA), read once with the
+  # IGNORE=<char> / IGNORE=@ rows dropped; $conditions holds the IGNORE=(...)
+  # filters. Shared by the verification tab, the VPC tab and the VPC bundle.
+  nm_data <- reactive({
     ctl_path <- nm_ctlFile()
-    if (!nchar(ctl_path) || !file.exists(ctl_path)) return(character(0))
-    ig <- parse_nonmem_ignore(readLines(ctl_path, warn = FALSE))
-    ig$conditions
+    if (!nchar(ctl_path) || !file.exists(ctl_path)) return(NULL)
+    tryCatch(read_nonmem_data(ctl_path), error = function(e) NULL)
   })
 
   shinyFileChoose(input, "nm_tab_upload", roots = c(root = "/"),
@@ -1444,28 +1444,14 @@ server <- function(input, output, session) {
     if (nrow(p) > 0) {
       nm_tabFile(as.character(p$datapath[1]))
       dat_path <- nm_datFile()
-      filters  <- nm_auto_filters()
+      nm       <- nm_data()
+      filters  <- if (is.null(nm)) character(0) else nm$conditions
 
       msg_parts <- character(0)
 
       # Report dataset status — apply same header-strip + ignore_chars + condition filters
       if (!is.null(dat_path) && file.exists(dat_path)) {
-        ctl_path_msg <- nm_ctlFile()
-        nm_ig_msg <- if (nchar(ctl_path_msg) > 0 && file.exists(ctl_path_msg))
-          parse_nonmem_ignore(readLines(ctl_path_msg, warn = FALSE))
-        else
-          list(conditions = character(0), ignore_chars = character(0), ignore_nonnumeric = FALSE)
-
-        raw_lines  <- readLines(dat_path, warn = FALSE)
-        header_idx <- which(nchar(trimws(raw_lines)) > 0)[1]
-        header     <- sub("^#", "", raw_lines[header_idx])
-        body       <- raw_lines[-seq_len(header_idx)]
-        body       <- apply_nonmem_ignore_rules(body, nm_ig_msg$ignore_chars, nm_ig_msg$ignore_nonnumeric)
-        dat <- tryCatch({
-          tmp <- tempfile(fileext = ".csv")
-          writeLines(c(header, body), tmp)
-          read.table(tmp, header = TRUE, sep = ",", na = ".")
-        }, error = function(e) NULL)
+        dat <- if (is.null(nm)) NULL else as.data.frame(nm$data)
 
         if (!is.null(dat)) {
           n_raw <- nrow(dat)
@@ -1528,24 +1514,12 @@ server <- function(input, output, session) {
   observeEvent(input$nm_create_plot, {
     nm_verify_msg("Running verification...")
 
-    # Parse $DATA IGNORE rules once and let verify_nonmem_translation() do the row-filtering
-    # (ignore_chars / ignore_nonnumeric) internally -- mirrors the skill's
-    # verify_nonmem_translation() so filtering isn't duplicated/reimplemented here.
-    ctl_path  <- nm_ctlFile()
-    nm_ignore <- if (nchar(ctl_path) > 0 && file.exists(ctl_path))
-      parse_nonmem_ignore(readLines(ctl_path, warn = FALSE))
-    else
-      list(conditions = character(0), ignore_chars = character(0), ignore_nonnumeric = FALSE)
-
     result <- tryCatch(
       verify_nonmem_translation(
-        model             = input$nm_model_editor,
-        dataset           = nm_datFile(),
-        table             = nm_tabFile(),
-        filters           = nm_auto_filters(),
-        ignore_chars      = nm_ignore$ignore_chars,
-        ignore_nonnumeric = nm_ignore$ignore_nonnumeric,
-        censor_filter     = if (nchar(trimws(input$nm_censor_filter)) > 0) trimws(input$nm_censor_filter) else NULL
+        model          = input$nm_model_editor,
+        control_stream = nm_ctlFile(),
+        table          = nm_tabFile(),
+        censor_filter  = if (nchar(trimws(input$nm_censor_filter)) > 0) trimws(input$nm_censor_filter) else NULL
       ),
       error = function(e) list(plot = NULL, message = paste("Error:", e$message))
     )
@@ -2859,12 +2833,7 @@ server <- function(input, output, session) {
   })
 
   # Auto-populate column mapping from NONMEM control file dataset (NONMEM mode)
-  nm_vpc_csv_path <- reactive({
-    ctl_path <- nm_ctlFile()
-    if (!nchar(ctl_path) || !file.exists(ctl_path)) return(NULL)
-    parse_nonmem_datafile(readLines(ctl_path, warn = FALSE),
-                          ctl_dir = dirname(ctl_path))
-  })
+  nm_vpc_csv_path <- nm_datFile
 
   output$vpc_nm_dataset_status <- renderText({
     csv_path <- nm_vpc_csv_path()
@@ -2880,18 +2849,9 @@ server <- function(input, output, session) {
     if (is.null(csv_path) || !file.exists(csv_path)) return()
     if (input$vpc_data_source != "nonmem") return()
     tryCatch({
-      # Strip character rows (IGNORE=@ / IGNORE=C) before reading headers
-      ctl_path <- nm_ctlFile()
-      nm_ig <- if (nchar(ctl_path) > 0 && file.exists(ctl_path))
-        parse_nonmem_ignore(readLines(ctl_path, warn = FALSE))
-      else
-        list(ignore_chars = character(0), ignore_nonnumeric = FALSE)
-      raw_lines  <- readLines(csv_path, warn = FALSE)
-      header_idx <- which(nchar(trimws(raw_lines)) > 0)[1]
-      body       <- raw_lines[-seq_len(header_idx)]
-      body       <- apply_nonmem_ignore_rules(body, nm_ig$ignore_chars, nm_ig$ignore_nonnumeric)
-      header_text <- paste(c(raw_lines[seq_len(header_idx)], body[1]), collapse = "\n")
-      csv_headers <- names(data.table::fread(text = header_text, nrows = 0, na.strings = "."))
+      nm <- nm_data()
+      if (is.null(nm)) return()
+      csv_headers <- names(nm$data)
       headers_with_empty <- c("", csv_headers)
       find_col <- function(h, name) {
         idx <- which(toupper(h) == name)
@@ -2989,13 +2949,8 @@ server <- function(input, output, session) {
     tryCatch(withCallingHandlers({
       model_data$vpc_sim_status <- "Preparing dataset..."
 
-      # ── For NONMEM: parse control file IGNORE rules before loading data ───────
-      nm_ignore <- list(conditions = character(0), ignore_chars = character(0))
-      if (input$vpc_data_source == "nonmem") {
-        ctl_path <- nm_ctlFile()
-        if (nchar(ctl_path) > 0 && file.exists(ctl_path))
-          nm_ignore <- parse_nonmem_ignore(readLines(ctl_path, warn = FALSE))
-      }
+      # ── For NONMEM: dataset and IGNORE rules come from the control stream ─────
+      nm_ignore <- list(conditions = character(0))
 
       # ── For Monolix: parse .mlxtran [FILTER] block before loading data ────────
       mlx_filters <- list(conditions = character(0), description = character(0))
@@ -3004,28 +2959,13 @@ server <- function(input, output, session) {
 
       # ── Load dataset ──────────────────────────────────────────────────────────
       if (input$vpc_data_source == "nonmem") {
-        csv_path <- nm_vpc_csv_path()
-        if (is.null(csv_path) || !file.exists(csv_path)) {
+        nm <- nm_data()
+        if (is.null(nm)) {
           model_data$vpc_sim_status <- "✗ Dataset not found. Please complete a NONMEM translation first."
           return()
         }
-        # Pre-filter rows matching IGNORE=char (e.g. IGNORE=@, IGNORE=C) before
-        # fread so those rows never corrupt column types
-        needs_prefilter <- isTRUE(nm_ignore$ignore_nonnumeric) ||
-                           length(nm_ignore$ignore_chars) > 0
-        if (needs_prefilter) {
-          raw_lines  <- readLines(csv_path, warn = FALSE)
-          # Header line (first non-empty line) must be preserved intact for fread
-          header_idx <- which(nchar(trimws(raw_lines)) > 0)[1]
-          body       <- raw_lines[-seq_len(header_idx)]
-          body       <- apply_nonmem_ignore_rules(body, nm_ignore$ignore_chars, nm_ignore$ignore_nonnumeric)
-          input_data <- data.table::fread(
-            text = paste(c(raw_lines[seq_len(header_idx)], body), collapse = "\n"),
-            na.strings = "."
-          ) %>% as_tibble()
-        } else {
-          input_data <- data.table::fread(csv_path, na.strings = ".") %>% as_tibble()
-        }
+        input_data <- nm$data
+        nm_ignore  <- list(conditions = nm$conditions)
       } else {
         # Get dataset from Monolix (fread auto-detects delimiter for csv/txt files)
         input_data_file <- getData()$dataFile
@@ -3820,17 +3760,13 @@ server <- function(input, output, session) {
         }, error = function(e) NULL)
       } else NULL
 
-      # NONMEM IGNORE conditions parsed from control file
+      # NONMEM: the control stream names the dataset and its IGNORE rules; the
+      # script reads both with read_nonmem_data()
       nm_ig_yaml <- if (is_nonmem) {
         ctl_path <- nm_ctlFile()
-        if (nchar(ctl_path) > 0 && file.exists(ctl_path)) {
-          ig <- parse_nonmem_ignore(readLines(ctl_path, warn = FALSE))
-          list(
-            nonmem_ignore_nonnumeric = ig$ignore_nonnumeric,
-            nonmem_ignore_chars      = ig$ignore_chars,
-            nonmem_ignore_conditions = ig$conditions
-          )
-        } else list()
+        if (nchar(ctl_path) > 0 && file.exists(ctl_path))
+          list(nonmem_control_stream = normalizePath(ctl_path, mustWork = FALSE))
+        else list()
       } else list()
 
       vpc_yaml <- c(list(
@@ -4020,12 +3956,7 @@ library(data.table)
 
       s_header <- paste0(s_header_libs, s_dep_note, s_source)
 
-      s_vpc_top <- 'set_option <- function(lst, name, default = NULL) {
-  val <- lst[[name]]
-  if (is.null(val)) default else val
-}
-
-vpc.yaml <- function(yaml) {
+      s_vpc_top <- 'vpc.yaml <- function(yaml) {
 
   if (file.exists(yaml)) {
     vpcspec <- yaml::read_yaml(yaml)
@@ -4056,29 +3987,11 @@ vpc.yaml <- function(yaml) {
   # ── Load and prepare dataset ────────────────────────────────────────────────
 '
 
-      s_data_nonmem <- '  nm_ig_nonnumeric <- isTRUE(set_option(vpcspec, "nonmem_ignore_nonnumeric", FALSE))
-  nm_ig_chars      <- set_option(vpcspec, "nonmem_ignore_chars",      character(0))
-  nm_ig_conds      <- set_option(vpcspec, "nonmem_ignore_conditions", character(0))
-
-  raw_lines  <- readLines(datFile)
-  header_idx <- which(nchar(trimws(raw_lines)) > 0)[1]
-  header     <- sub("^#", "", raw_lines[header_idx])
-  body       <- raw_lines[-seq_len(header_idx)]
-  if (nm_ig_nonnumeric)
-    body <- body[grepl("^\\\\s*[-+.0-9]", body) | nchar(trimws(body)) == 0]
-  if (length(nm_ig_chars) > 0) {
-    fc   <- substr(trimws(body, "left"), 1, 1)
-    body <- body[!fc %in% nm_ig_chars]
-  }
-  raw_dat <- data.table::fread(
-    text = paste(c(header, body), collapse = "\n"),
-    na.strings = "."
-  ) %>% as_tibble()
-
+      s_data_nonmem <- '  nm <- read_nonmem_data(vpcspec$nonmem_control_stream)
   prep <- prep_vpc_dataset(
-    raw_dat, column_map, mode = "nonmem",
+    nm$data, column_map, mode = "nonmem",
     opts = list(
-      nonmem_ignore_conditions = nm_ig_conds,
+      nonmem_ignore_conditions = nm$conditions,
       ignore_columns           = unlist(set_option(vpcspec, "ignore_columns", list()))
     )
   )
