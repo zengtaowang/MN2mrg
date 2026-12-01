@@ -179,12 +179,13 @@ dataspec_label <- function(entry, fallback = "") {
 #' cosmetic choices for one panel.
 #'
 #' @param plot_params Named list. Recognised keys: `title`, `time_column`,
-#'   `sim_column`, `cmt`, `lloq`, `stratify` (named list of
+#'   `sim_column`, `lloq`, `stratify` (named list of
 #'   `col_name -> list(type, method, breaks)` where `type` is
 #'   `"categorical"` or `"continuous"`, `method` is `"median"`, `"quartile"`,
 #'   or `"customized"`, and `breaks` is a numeric vector for the customized
 #'   case), `scales`, `logY`, `predCorr`, `pi`, `ci`, `bins`, `custom_bins`,
-#'   `obsdv`, `pici`, `censor`, `smooth`, `x_label`, `y_label`, `xlim`,
+#'   `obsdv` (show the observed points), `pici` (show the observed 5th/95th
+#'   percentile lines), `censor`, `smooth`, `x_label`, `y_label`, `xlim`,
 #'   `ylim`, `x_breaks`, `y_breaks`, `pi_fill`, `med_fill`, `axis_text_size`,
 #'   `axis_title_size`, `strip_text_size`, `show_legend`, `strip_labels`
 #'   (named list: stratification variable to a list of `old level = new label`).
@@ -197,7 +198,6 @@ build_vpc_plot_spec <- function(plot_params = list()) {
     title       = plot_params$title       %||% "",
     time_column = plot_params$time_column %||% "TIME",
     sim_column  = plot_params$sim_column  %||% "Y",
-    cmt         = plot_params$cmt         %||% 0,
     lloq        = plot_params$lloq,
     stratify    = plot_params$stratify    %||% list(),
     scales      = plot_params$scales      %||% "free",
@@ -626,6 +626,8 @@ vpc_spec_from_yaml <- function(vpcspec, plot_name) {
     ci          = unlist(opt("ci", c(0.025, 0.975))),
     bins        = bins,
     censor      = opt("censor", FALSE),
+    obsdv       = opt("obsdv", TRUE),
+    pici        = opt("pici", TRUE),
     x_label     = opt("x_label"),
     y_label     = opt("y_label"),
     xlim        = lim_pair(opt("xlim")),
@@ -852,7 +854,8 @@ render_vpc_plot <- function(obs, sim, vpc_spec,
     obs_cols  = list(idv = time_col, dv = "DV",    pred = "PRED"),
     pred_corr = pred_corr,
     stratify  = stratify_final,
-    show      = list(obs_dv = TRUE, obs_ci = TRUE),
+    show      = list(obs_dv = isTRUE(vpc_spec$obsdv %||% TRUE),
+                     obs_ci = isTRUE(vpc_spec$pici  %||% TRUE)),
     lloq      = lloq_val,
     vpc_theme = vpc_theme,
     smooth    = smooth,

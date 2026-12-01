@@ -13,11 +13,10 @@ local({
     "build_forest_covariates", "build_forest_data_spec",
     "build_forest_endpoints", "build_forest_regimen",
     "build_forest_uncertainty", "build_forest_yaml_spec",
-    "build_vpc_plot_spec", "derive_ext_from_cov",
+    "derive_ext_from_cov",
     "get_forest_covariate_candidates", "parse_label_list",
     "parse_mlx_dataset_filters", "parse_nonmem_datafile",
     "parse_numeric_values",
-    "prepare_monolix_dataset", "resolve_lib_model_path",
     "run_forest_job", "setup_forest_dir", "stratify_vpc_data",
     "validate_bootstrap_thetas",
     "vpc_sge_log_dir", "zip_forest_bundle"
@@ -782,6 +781,10 @@ ui <- dashboardPage(
                       column(2, checkboxInput("vpc_smooth", "Smooth VPC", value = FALSE)),
                       column(3, checkboxInput("vpc_tad_axis", "Time after dose (TAD)", value = FALSE)),
                       column(2, checkboxInput("vpc_show_legend", "Show Legend", value = TRUE))
+                    ),
+                    fluidRow(
+                      column(3, checkboxInput("vpc_obs_points", "Show observed points", value = TRUE)),
+                      column(3, checkboxInput("vpc_obs_ci", "Show observed percentile lines", value = TRUE))
                     ),
                     fluidRow(
                       column(12, textInput("vpc_plot_title", "Plot Title:", value = "", placeholder = "optional, e.g., VPC for DVID 2"))
@@ -3398,17 +3401,20 @@ server <- function(input, output, session) {
   # cannot emit comments, so the note is inserted after writing).
   write_vpc_yaml <- function(path) {
     yaml::write_yaml(build_vpc_yaml_spec(), path)
+    txt <- readLines(path, warn = FALSE)
+    i <- grep("^quarto_output:", txt)[1]
+    if (!is.na(i))
+      txt <- append(txt, "# quarto_output is not used yet (reserved for combining several plots into one PDF).",
+                    after = i - 1)
     if (!isTRUE(input$vpc_data_source == "nonmem")) {
-      txt <- readLines(path, warn = FALSE)
       i <- grep("^column_map:", txt)[1]
-      if (!is.na(i)) {
+      if (!is.na(i))
         txt <- append(txt, c(
           "# Monolix: only TAD is read from column_map. All other column roles",
           "# are read directly from the Monolix project (monolix_project below)."
         ), after = i - 1)
-        writeLines(txt, path)
-      }
     }
+    writeLines(txt, path)
   }
 
   # ---- Plot entry shared by the YAML writer and the in-app plot ---------------
@@ -3489,7 +3495,6 @@ server <- function(input, output, session) {
       time_column = if (isTRUE(input$vpc_tad_axis)) "TAD" else "TIME",
       sim_column  = "Y",
       dvid        = dvid_val,
-      cmt         = 0,
       lloq        = lloq_val,
       stratify    = stratify_section,
       scales      = input$vpc_scales %||% "free_x",
@@ -3507,8 +3512,8 @@ server <- function(input, output, session) {
           if (length(parsed) >= 2) as.list(parsed) else "jenks"
         } else bm
       },
-      obsdv       = TRUE,
-      pici        = TRUE,
+      obsdv       = isTRUE(input$vpc_obs_points %||% TRUE),
+      pici        = isTRUE(input$vpc_obs_ci %||% TRUE),
       censor      = !is.null(lloq_val),
       x_label     = if (!is.null(input$vpc_x_label) && nchar(trimws(input$vpc_x_label)) > 0)
                       input$vpc_x_label else NULL,
@@ -3588,87 +3593,11 @@ server <- function(input, output, session) {
         }, error = function(e) list())
       }
 
-      # dvid_map: Monolix only — maps string obsid labels to numeric mrgsolve DVIDs
-      vpc_dvid_map <- if (!is_nonmem && isTRUE(model_data$has_dvid) &&
-                          !is.null(model_data$dvid_map)) {
-        as.list(setNames(model_data$dvid_map$mrgsolve_dvid,
-                         model_data$dvid_map$dvid_identifier))
-      } else NULL
-
-      # ignore_columns: Monolix headerType "ignore" columns, or the NONMEM tab's
-      #   "Columns to Ignore" selection — dropped before simulation
-      # cat_covariate_info: Monolix only
-      # cat_covariate_info: encoding info needed to convert string/factor categorical
-      #   covariates to 0-based integers matching the translated mrgsolve model
-      mlx_ignore_cols_yaml <- if (!is_nonmem) {
-        tryCatch({
-          di <- getData()
-          cols <- di$header[di$headerTypes == "ignore"]
-          if (length(cols) > 0) as.list(cols) else NULL
-        }, error = function(e) NULL)
-      } else if (length(input$vpc_ignore_columns) > 0) {
-        as.list(input$vpc_ignore_columns)
-      } else NULL
-
-      mlx_cat_cov_yaml <- if (!is_nonmem) {
-        tryCatch({
-          di  <- getData()
-          cov <- getCovariateInformation()
-          result <- list()
-
-          # Transformed categoricals (e.g. tSPECIES derived from SPECIES)
-          if (!is.null(cov$formula)) {
-            for (trf_name in names(cov$formula)) {
-              f <- cov$formula[[trf_name]]
-              if (!is.list(f) || is.null(f$reference) || is.null(f$from) || is.null(f$transformed))
-                next
-              all_groups <- names(f$transformed)
-              ref_group  <- f$reference
-              non_ref    <- setdiff(all_groups, ref_group)
-              ordered    <- c(ref_group, non_ref)
-              src_to_grp <- list()
-              for (grp in all_groups)
-                for (sv in as.character(unlist(f$transformed[[grp]])))
-                  src_to_grp[[sv]] <- grp
-              result[[trf_name]] <- list(
-                type       = "transformed",
-                source_col = f$from,
-                ordered    = as.list(ordered),
-                src_to_grp = src_to_grp
-              )
-            }
-          }
-
-          # Raw categorical covariates (headerType "catcov")
-          cat_cov_names <- di$header[di$headerTypes == "catcov"]
-          for (cat_cov in cat_cov_names) {
-            all_cats <- if (!is.null(cov$categories) && cat_cov %in% names(cov$categories))
-              cov$categories[[cat_cov]]
-            else {
-              raw_vals <- tryCatch(
-                sort(unique(as.character(
-                  data.table::fread(di$dataFile, na.strings = ".", select = cat_cov)[[cat_cov]]
-                ))),
-                error = function(e) character(0)
-              )
-              raw_vals
-            }
-            if (length(all_cats) == 0) next
-            result[[cat_cov]] <- list(type = "catcov", ordered = as.list(all_cats))
-          }
-
-          if (length(result) > 0) result else NULL
-        }, error = function(e) NULL)
-      } else NULL
-
-      # Monolix active dataset filter (.mlxtran [FILTER] block) — mirrors the
-      # interactive path's parse_mlx_dataset_filters() usage.
-      mlx_filter_conditions_yaml <- if (!is_nonmem) {
-        tryCatch({
-          conds <- parse_mlx_dataset_filters(model_data$mlxtran_path, id_col = mlx_identifier_col())$conditions
-          if (length(conds) > 0) as.list(conds) else NULL
-        }, error = function(e) NULL)
-      } else NULL
+      # NONMEM "Columns to Ignore" box; Monolix reads its ignore columns from the
+      # project. The key is written only when the box is used.
+      nm_ignore_cols_yaml <- if (is_nonmem && length(input$vpc_ignore_columns) > 0) {
+        list(ignore_columns = as.list(input$vpc_ignore_columns))
+      } else list()
 
       # NONMEM: the control stream names the dataset and its IGNORE rules; the
       # script reads both with read_nonmem_data()
@@ -3683,13 +3612,8 @@ server <- function(input, output, session) {
         kind             = "vpc_plot",
         mode             = if (is_nonmem) "nonmem" else "monolix",
         input_filename   = input_file,
-        data_spec        = "",
         input_model      = normalizePath(model_data$vpc_model_path %||% "", mustWork = FALSE),
-        column_map         = vpc_column_map,
-        dvid_map           = vpc_dvid_map,
-        ignore_columns     = mlx_ignore_cols_yaml,
-        cat_covariate_info = mlx_cat_cov_yaml,
-        mlx_filter_conditions = mlx_filter_conditions_yaml,
+        column_map       = vpc_column_map,
         output_directory = "vpc_output",
         output_stem      = "vpc",
         nRep             = as.integer(input$vpc_n_sims),
@@ -3706,7 +3630,7 @@ server <- function(input, output, session) {
         med_fill         = "grey60",
         quarto_output    = FALSE,
         plots = list(vpc1 = build_vpc_plot_entry())
-      ), nm_ig_yaml, if (!is_nonmem) list(
+      ), nm_ignore_cols_yaml, nm_ig_yaml, if (!is_nonmem) list(
         monolix_project = normalizePath(model_data$mlxtran_path, mustWork = FALSE),
         monolix_path    = input$monolix_path
       ))
