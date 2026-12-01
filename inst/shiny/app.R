@@ -3593,10 +3593,11 @@ server <- function(input, output, session) {
         }, error = function(e) list())
       }
 
-      # NONMEM "Columns to Ignore" box; Monolix reads its ignore columns from the project
+      # NONMEM "Columns to Ignore" box; Monolix reads its ignore columns from the
+      # project. The key is written only when the box is used.
       nm_ignore_cols_yaml <- if (is_nonmem && length(input$vpc_ignore_columns) > 0) {
-        as.list(input$vpc_ignore_columns)
-      } else NULL
+        list(ignore_columns = as.list(input$vpc_ignore_columns))
+      } else list()
 
       # NONMEM: the control stream names the dataset and its IGNORE rules; the
       # script reads both with read_nonmem_data()
@@ -3613,7 +3614,6 @@ server <- function(input, output, session) {
         input_filename   = input_file,
         input_model      = normalizePath(model_data$vpc_model_path %||% "", mustWork = FALSE),
         column_map       = vpc_column_map,
-        ignore_columns   = nm_ignore_cols_yaml,
         output_directory = "vpc_output",
         output_stem      = "vpc",
         nRep             = as.integer(input$vpc_n_sims),
@@ -3630,7 +3630,7 @@ server <- function(input, output, session) {
         med_fill         = "grey60",
         quarto_output    = FALSE,
         plots = list(vpc1 = build_vpc_plot_entry())
-      ), nm_ig_yaml, if (!is_nonmem) list(
+      ), nm_ignore_cols_yaml, nm_ig_yaml, if (!is_nonmem) list(
         monolix_project = normalizePath(model_data$mlxtran_path, mustWork = FALSE),
         monolix_path    = input$monolix_path
       ))
