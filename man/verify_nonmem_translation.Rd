@@ -6,12 +6,9 @@
 \usage{
 verify_nonmem_translation(
   model,
-  dataset,
+  control_stream,
   table,
   table2 = NULL,
-  filters,
-  ignore_chars = character(0),
-  ignore_nonnumeric = FALSE,
   censor_filter = NULL
 )
 }
@@ -20,24 +17,15 @@ verify_nonmem_translation(
 file or a character vector holding the model source; in the latter
 case the source is written to a scratch file before compilation.}
 
-\item{dataset}{Character. Path to the NONMEM input dataset (CSV; leading
-\verb{#ID} header is stripped automatically).}
+\item{control_stream}{Character. Path to the NONMEM control stream. The
+dataset, its \verb{IGNORE=<char>} / \verb{IGNORE=@} rows and its \code{IGNORE=(...)}
+conditions are all taken from its \verb{$DATA} record, with \code{\link[=read_nonmem_data]{read_nonmem_data()}}.}
 
 \item{table}{Character. Path to a NONMEM table file (typically containing
 PRED/IPRED and optionally ETAs).}
 
 \item{table2}{Character or \code{NULL}. Path to an additional table file
 whose columns are merged into \code{table} when supplied.}
-
-\item{filters}{Character vector of R-syntax filter expressions applied
-to the dataset (typically from parsing \verb{$DATA IGNORE=(...)}).}
-
-\item{ignore_chars}{Character vector of leading-character comment markers
-whose rows should be dropped (e.g. from \verb{$DATA IGNORE=C}).}
-
-\item{ignore_nonnumeric}{Logical. When \code{TRUE}, drop any row whose first
-non-blank character is not numeric/sign/decimal (mirrors NONMEM's
-\verb{$DATA IGNORE=@}).}
 
 \item{censor_filter}{Character or \code{NULL}. A single R filter expression
 identifying BQL/M3-censored rows in the table file (e.g. \code{"BQL == 1"},
