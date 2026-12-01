@@ -10,7 +10,7 @@ library(MN2mrg)
 # --- Bind them from the namespace so the calls below stay unqualified.
 local({
   internal_fns <- c(
-    "apply_mlx_filter_conditions", "apply_nonmem_ignore_rules",
+    "apply_nonmem_ignore_rules",
     "build_forest_covariates", "build_forest_data_spec",
     "build_forest_endpoints", "build_forest_regimen",
     "build_forest_uncertainty", "build_forest_yaml_spec",
@@ -1528,9 +1528,9 @@ server <- function(input, output, session) {
   observeEvent(input$nm_create_plot, {
     nm_verify_msg("Running verification...")
 
-    # Parse $DATA IGNORE rules once and let verify_translation() do the row-filtering
+    # Parse $DATA IGNORE rules once and let verify_nonmem_translation() do the row-filtering
     # (ignore_chars / ignore_nonnumeric) internally -- mirrors the skill's
-    # verify_translation() so filtering isn't duplicated/reimplemented here.
+    # verify_nonmem_translation() so filtering isn't duplicated/reimplemented here.
     ctl_path  <- nm_ctlFile()
     nm_ignore <- if (nchar(ctl_path) > 0 && file.exists(ctl_path))
       parse_nonmem_ignore(readLines(ctl_path, warn = FALSE))
@@ -1538,7 +1538,7 @@ server <- function(input, output, session) {
       list(conditions = character(0), ignore_chars = character(0), ignore_nonnumeric = FALSE)
 
     result <- tryCatch(
-      verify_translation(
+      verify_nonmem_translation(
         model             = input$nm_model_editor,
         dataset           = nm_datFile(),
         table             = nm_tabFile(),
@@ -2205,356 +2205,14 @@ server <- function(input, output, session) {
   observeEvent(input$mlx_create_plot, {
     tryCatch({
       shiny::req(model_data$mlxtran_path)
-      # Compile model from the translated code in the editor
-      code <- input$complete_model_editor
-      if (is.null(code) || nchar(trimws(code)) == 0)
-        stop("No translated model found. Please load and translate a project first.")
-      mod <- mrgsolve::mcode("mlx_verify_mod", code, quiet = TRUE)
-
-      # Locate result folder: same dir as .mlxtran, same name (no extension)
-      proj_name  <- tools::file_path_sans_ext(basename(model_data$mlxtran_path))
-      result_dir <- file.path(dirname(model_data$mlxtran_path), proj_name)
-      if (!dir.exists(result_dir))
-        stop("Result folder not found: ", result_dir)
-
-      # Read dataset directly from the loaded project and preprocess for mrgsolve
-      input_data_file <- getData()$dataFile
-      raw_dat <- data.table::fread(input_data_file, na.strings = ".") %>% as_tibble()
-
-      # Same dataset prep as the VPC tab. prep_vpc_dataset() numbers rows by
-      # their position in the raw file (ROW) before filtering/sorting, which
-      # is the order Monolix writes predictions.txt in. ROW is therefore the
-      # rejoin key for EVID/DVID/DV_OBS/MDV and the key for pairing each
-      # mrgsolve row with its predictions.txt row.
-      raw_dat  <- raw_dat %>% mutate(ROW = row_number())
-      mlx_opts <- monolix_dataset_opts(model_data$mlxtran_path, input$monolix_path)
-      dat      <- prep_vpc_dataset(raw_dat, list(), mode = "monolix",
-                                   opts = mlx_opts)$data
-
-      # Monolix labels individual-result files (estimatedRandomEffects.txt,
-      # etc.) using the [CONTENT] "identifier" column when the project
-      # declares one (e.g. USUBJID), else the "id" column. Map those labels to
-      # dat$ID (the encoded id the simulation joins on) through ROW.
-      data_info_pre      <- getData()
-      id_col_raw         <- data_info_pre$header[data_info_pre$headerTypes == "id"]
-      if (length(id_col_raw) != 1) id_col_raw <- "ID"
-      identifier_col_raw <- data_info_pre$header[data_info_pre$headerTypes == "identifier"]
-      if (length(identifier_col_raw) != 1) identifier_col_raw <- id_col_raw
-
-      # Occasion column (for IOV designs) -- estimatedRandomEffects.txt keeps the
-      # dataset's raw occasion column name (e.g. "dose_cumsum"); dat keeps that
-      # SAME name unchanged (prepare_monolix_dataset no longer renames it), because
-      # it doubles as the mrgsolve $PARAM occasion-indicator regressor that the
-      # translated model's $MAIN cascade reads directly.
-      occ_col_raw <- data_info_pre$header[data_info_pre$headerTypes == "occ"]
-      if (length(occ_col_raw) != 1) occ_col_raw <- NA_character_
-
-      # Load ETAs from IndividualParameters/estimatedRandomEffects.txt
-      eta_file <- file.path(result_dir, "IndividualParameters",
-                            "estimatedRandomEffects.txt")
-      if (!file.exists(eta_file))
-        stop("ETA file not found: ", eta_file)
-      eta_df <- read.table(eta_file, header = TRUE, sep = ",",
-                           check.names = FALSE)
-
-      eta_cols  <- grep("^eta_.*_mode$", names(eta_df), value = TRUE)
-      eta_param <- sub("^eta_(.*)_mode$", "\\1", eta_cols)
-      is_iov    <- eta_param %in% model_data$iov_param_names
-
-      # Align eta_df$id with dat$ID through the raw-file row of each record.
-      id_key_vals <- raw_dat[[identifier_col_raw]][match(dat$ROW, raw_dat$ROW)]
-      id_lookup   <- stats::setNames(dat$ID, as.character(id_key_vals))
-      id_lookup   <- id_lookup[!duplicated(names(id_lookup))]
-      eta_df      <- eta_df %>% mutate(id = unname(id_lookup[as.character(id)]))
-
-      # Build one wide row per subject with every $OMEGA slot the translated
-      # model declares:
-      #  - pure-BSV parameters: a single omega_<param> value per id.
-      #  - IOV parameters: estimatedRandomEffects.txt reports a single
-      #    eta_<param>_mode value per (id, occasion) that is already the FULL
-      #    combined BSV+IOV realization at that occasion (verified: it varies
-      #    by occasion for the same subject) -- Monolix does not decompose it
-      #    back into separate id-level and occasion-level components. For
-      #    genuine Monte-Carlo simulation the translated model now has N
-      #    independent omega_<param>_iov_<occ> slots (see $OMEGA/$MAIN
-      #    generation), so we pivot wider and route each subject's per-occasion
-      #    combined value into the matching slot; occasions that subject never
-      #    had default to 0 (harmless -- the $MAIN cascade never selects an
-      #    occasion the current record doesn't have). The id-level BSV slot
-      #    omega_<param> is pinned to 0 so the combined per-occasion value
-      #    alone reproduces Monolix's exact estimate.
-      wide_df <- eta_df %>% select(id) %>% distinct()
-
-      bsv_param <- unique(eta_param[!is_iov])
-      if (length(bsv_param) > 0) {
-        bsv_cols  <- paste0("eta_", bsv_param, "_mode")
-        bsv_names <- paste0("omega_", bsv_param)
-        bsv_df <- eta_df %>%
-          select(id, all_of(bsv_cols)) %>%
-          distinct(id, .keep_all = TRUE)
-        names(bsv_df) <- c("id", bsv_names)
-        wide_df <- wide_df %>% left_join(bsv_df, by = "id")
-      }
-
-      iov_param_names_here <- unique(eta_param[is_iov])
-      if (length(iov_param_names_here) > 0 && !is.na(occ_col_raw) && occ_col_raw %in% names(eta_df)) {
-        for (p in iov_param_names_here) {
-          lvl      <- model_data$iov_param_to_level[[p]]
-          occ_vals <- model_data$iov_occasion_values[[lvl]]
-          val_col  <- paste0("eta_", p, "_mode")
-
-          slot_df <- eta_df %>%
-            select(id, occ = all_of(occ_col_raw), value = all_of(val_col)) %>%
-            distinct(id, occ, .keep_all = TRUE) %>%
-            mutate(slot = paste0("omega_", p, "_iov_", occ)) %>%
-            select(id, slot, value) %>%
-            pivot_wider(names_from = slot, values_from = value, values_fill = 0)
-
-          # Ensure every occasion slot the $OMEGA block declares exists, even
-          # if no subject in this dataset happened to have that occasion.
-          missing_slots <- setdiff(paste0("omega_", p, "_iov_", occ_vals), names(slot_df))
-          for (m in missing_slots) slot_df[[m]] <- 0
-
-          wide_df <- wide_df %>% left_join(slot_df, by = "id")
-          wide_df[[paste0("omega_", p)]] <- 0
-        }
-      }
-
-      # etasrc = "data" requires ETA1, ETA2, ... matching $OMEGA diagonal order.
-      # Use labels(omat()) — names(omat()) returns one entry per block, not per
-      # parameter, and gives wrong positions for annotated/correlated OMEGA blocks.
-      omega_order <- unlist(labels(omat(mod)))
-      for (i in seq_along(omega_order)) {
-        nm <- omega_order[i]
-        if (nm %in% names(wide_df))
-          wide_df[[paste0("ETA", i)]] <- wide_df[[nm]]
-      }
-
-      dat <- left_join(dat, wide_df, by = c("ID" = "id"))
-
-
-      # Drop rows for subjects Monolix filtered out — they have no ETAs and
-      # would inflate the mrgsolve output beyond the predictions file row count.
-      if ("ETA1" %in% names(dat))
-        dat <- dat %>% filter(!is.na(ETA1))
-
-      pred_file_single <- file.path(result_dir, "predictions.txt")
-
-      if (!is.null(model_data$dvid_map) && nrow(model_data$dvid_map) > 0) {
-        dvid_map_i <- model_data$dvid_map
-
-        # Monolix's file-naming depends on how many observation models are
-        # actually FITTED (dvid_map, from getContinuousObservationModel()),
-        # not on how many DVID values exist in the raw dataset. A dataset can
-        # carry multiple DVIDs while only one is fitted (e.g. DVID=1 unused,
-        # only DVID=2/y2 modeled) -- Monolix then writes the un-suffixed
-        # "predictions.txt", never "predictions_y2.txt", so skip straight to
-        # the single-file name rather than probing for one that can't exist.
-        if (nrow(dvid_map_i) == 1) {
-          expected_files <- pred_file_single
-          found          <- file.exists(pred_file_single)
-        } else {
-          # Predictions files are always named "predictions_<obs_variable>.txt"
-          # using Monolix's ORIGINAL observation variable name (verified against
-          # Monolix output) -- construct the expected path directly per dvid_map
-          # row instead of listing files and reverse-matching a "y"/"y_"-stripped
-          # identifier. That approach silently dropped observations whose
-          # obs_variable doesn't round-trip through the strip (e.g.
-          # "y_BRAIN_PK_CD" -> "BRAIN_PK_CD" but the filename keeps the
-          # underscore), and then shifted DVID indices for every remaining
-          # observation since they were recomputed via seq_along() over the
-          # shrunken file list rather than read from mrgsolve_dvid.
-          # Use monolix_obs_variable, not obs_variable -- for purely-numeric
-          # names (y3, y6) obs_variable gets renamed to y3_/y6_ elsewhere for
-          # the mrgsolve translation, but Monolix's own output files keep the
-          # original, un-renamed name.
-          file_obs_var   <- if ("monolix_obs_variable" %in% names(dvid_map_i))
-            dvid_map_i$monolix_obs_variable else dvid_map_i$obs_variable
-          expected_files <- file.path(result_dir,
-                                       paste0("predictions_", file_obs_var, ".txt"))
-          found          <- file.exists(expected_files)
-        }
-
-        if (!any(found))
-          stop("No predictions file found in: ", result_dir,
-               "\nExpected one of: ", paste(basename(expected_files), collapse = ", "),
-               "\nActual files present: ",
-               paste(list.files(result_dir, pattern = "^predictions"), collapse = ", "))
-
-        pred_files    <- expected_files[found]
-        dvid_map_used <- dvid_map_i[found, ]
-        dvid_labels   <- paste0("y", dvid_map_used$dvid_identifier)
-        dvid_filter   <- dvid_map_used$mrgsolve_dvid
-      } else {
-        # Single-observation project (no dvid_map) -- fall back to listing.
-        pred_files_all <- sort(list.files(result_dir,
-                                          pattern = "^predictions_y.+\\.txt$",
-                                          full.names = TRUE))
-        if (length(pred_files_all) > 0) {
-          file_dvid_ids <- sub("^predictions_y(.+)\\.txt$", "\\1", basename(pred_files_all))
-          pred_files    <- pred_files_all
-          dvid_labels   <- paste0("y", file_dvid_ids)
-        } else if (file.exists(pred_file_single)) {
-          pred_files  <- pred_file_single
-          dvid_labels <- "y"
-        } else {
-          stop("No predictions file found in: ", result_dir,
-               "\nActual files present: ",
-               paste(list.files(result_dir, pattern = "^predictions"), collapse = ", "))
-        }
-
-        # Parse raw Monolix DVID values from filename labels (e.g. "y3" → 3).
-        # Returns NA for alphanumeric names, falling back to sequential index.
-        dvid_numeric <- suppressWarnings(as.integer(sub("^y", "", dvid_labels)))
-        dvid_filter  <- ifelse(!is.na(dvid_numeric), dvid_numeric, seq_along(dvid_labels))
-      }
-
-      # Adjust RATE for F_CMT: mrgsolve duration = F_CMT * AMT / RATE,
-      # but Monolix uses AMT / RATE. Multiplying RATE by F_CMT on dose rows
-      # cancels the F_CMT and aligns the infusion duration.
-      # PRED and IPRED need separate datasets: F depends on omega (individual
-      # ETAs), so population vs individual simulations have different F values.
-      {
-        cmt_names   <- mod@cmtL
-        f_var_names <- paste0("F_", cmt_names)
-        defined_f   <- f_var_names[sapply(f_var_names, function(v)
-          grepl(paste0("\\b", v, "\\s*="), code))]
-        has_inf     <- any(
-          dat$EVID == 1 & !is.na(dat$RATE) & dat$RATE > 0, na.rm = TRUE
-        )
-
-        if (length(defined_f) > 0 && has_inf) {
-          new_f <- setdiff(defined_f, mod@capture)
-          mod_f <- mcode(
-            "_f_extract",
-            paste0(code, "\n$CAPTURE ", paste(new_f, collapse = " ")),
-            quiet = TRUE
-          )
-
-          extract_f_at_doses <- function(pre_fn, mrgsim_args = list()) {
-            d_tmp <- dat %>% mutate(.ROW_F = row_number())
-            sim   <- pre_fn(mod_f) %>% data_set(d_tmp) %>% carry_out(.ROW_F)
-            out   <- do.call(mrgsim_df, c(list(sim), mrgsim_args))
-            out %>%
-              inner_join(
-                d_tmp %>% dplyr::filter(EVID == 1) %>% select(.ROW_F),
-                by = ".ROW_F"
-              ) %>%
-              select(.ROW_F, all_of(new_f))
-          }
-
-          apply_f_to_rate <- function(d, f_vals) {
-            d_adj <- d %>%
-              mutate(.ROW_F = row_number()) %>%
-              left_join(f_vals, by = ".ROW_F")
-            for (fv in new_f) {
-              cmt_name <- sub("^F_", "", fv)
-              mask <- d_adj$EVID == 1 & !is.na(d_adj$RATE) &
-                d_adj$RATE > 0 & !is.na(d_adj[[fv]]) &
-                d_adj$CMT == cmt_name
-              d_adj$RATE[mask] <- d_adj$RATE[mask] * d_adj[[fv]][mask]
-            }
-            d_adj %>% select(-.ROW_F, -all_of(new_f))
-          }
-
-          f_pred    <- extract_f_at_doses(function(m) m %>% zero_re())
-          dat_pred  <- apply_f_to_rate(dat, f_pred)
-
-          f_ipred   <- extract_f_at_doses(
-            function(m) m %>% zero_re(sigma),
-            mrgsim_args = list(etasrc = "data")
-          )
-          dat_ipred <- apply_f_to_rate(dat, f_ipred)
-        } else {
-          dat_pred  <- dat
-          dat_ipred <- dat
-        }
-      }
-
-      # ROW was tagged on raw_dat before any filter/sort (see above) and
-      # survives untouched through prepare_monolix_dataset()/apply_f_to_rate() --
-      # neither drops unrecognized columns or duplicates rows -- so it's
-      # already the raw-file-order key on dat_pred/dat_ipred here. Do NOT
-      # reassign it via row_number() at this point: that would renumber by
-      # the ID/TIME-sorted order mrgsolve simulates on, losing the original
-      # file order predictions.txt follows.
-
-      # Helper: filter sim output to the rows Monolix predictions cover. The
-      # dataset prep has already dropped MDV == 1 rows, which Monolix ignores.
-      # After remapping, mrgsolve DVID i = i (sequential).
-      filter_obs_rows <- function(sim_df, mrg_dvid) {
-        rows <- sim_df %>% dplyr::filter(EVID == 0)
-        if (!is.na(mrg_dvid)) rows <- rows %>% dplyr::filter(DVID == mrg_dvid)
-        rows <- rows %>% dplyr::filter(!is.na(DV_OBS))
-        rows
-      }
-
-      # PRED simulation (zero_re — all ETAs = 0)
-      # Carry ROW (raw-file row order, tagged before any filter/sort) so rows
-      # can be paired with predictions.txt by matching order below, and used
-      # to rejoin EVID/DVID/DV_OBS/MDV after mrgsim.
-      pred_sim_full <- mod %>% zero_re() %>%
-        data_set(dat_pred) %>% carry_out(ROW) %>% mrgsim_df() %>%
-        left_join(dat_pred %>% select(ROW, EVID, DVID, DV_OBS = DV), by = "ROW")
-
-      # IPRED simulation (zero sigma, ETAs from data columns)
-      ipred_sim_full <- mod %>% zero_re(sigma) %>%
-        data_set(dat_ipred) %>% carry_out(ROW) %>%
-        mrgsim_df(etasrc = "data") %>%
-        left_join(dat_ipred %>% select(ROW, EVID, DVID, DV_OBS = DV), by = "ROW")
-
-      # Build one row of plots per DVID
-      plot_list <- lapply(seq_along(pred_files), function(i) {
-        # read.table() preserves the file's row order, which is a Monolix
-        # export -- Monolix writes predictions.txt in the same relative
-        # order as the raw dataset it read (verified empirically), just
-        # dropping excluded rows (e.g. censored obs). Sorting the mrgsolve
-        # side by ROW recovers that same raw order, so the two line up
-        # row-for-row without relying on ID re-encoding or TIME value
-        # matching (dat$ID is re-encoded via as.numeric(as.factor(ID)),
-        # which need not match Monolix's own subject ordering; TIME
-        # equality risks floating-point precision mismatches).
-        pred_tbl <- read.table(pred_files[[i]], header = TRUE,
-                               sep = ",", check.names = FALSE) %>%
-          mutate(across(everything(), as.numeric))
-
-        # Always use "Y" — the model routes the correct endpoint per DVID
-        # via if(DVID==N) in $TABLE. Filter by sequential mrgsolve DVID (i).
-        pred_vals  <- filter_obs_rows(pred_sim_full,  dvid_filter[i]) %>%
-          arrange(ROW) %>% pull(Y)
-        ipred_vals <- filter_obs_rows(ipred_sim_full, dvid_filter[i]) %>%
-          arrange(ROW) %>% pull(Y)
-
-        if (nrow(pred_tbl) != length(pred_vals))
-          stop(sprintf(
-            "Row mismatch for %s: predictions file has %d rows, mrgsolve PRED has %d",
-            dvid_labels[i], nrow(pred_tbl), length(pred_vals)))
-
-        combined <- bind_cols(
-          pred_tbl,
-          MRGPRED  = pred_vals,
-          MRGIPRED = ipred_vals
-        )
-
-        p1 <- ggplot(combined, aes(x = popPred,       y = MRGPRED)) +
-          geom_abline(slope = 1, intercept = 0, color = "red", linetype = "dashed") +
-          geom_point(alpha = 0.5) + theme_bw() + coord_equal() +
-          labs(title = paste0("PRED [", dvid_labels[i], "]"),
-               x = "Monolix popPred", y = "mrgsolve PRED")
-
-        p2 <- ggplot(combined, aes(x = indivPred_mode, y = MRGIPRED)) +
-          geom_abline(slope = 1, intercept = 0, color = "red", linetype = "dashed") +
-          geom_point(alpha = 0.5) + theme_bw() + coord_equal() +
-          labs(title = paste0("IPRED [", dvid_labels[i], "]"),
-               x = "Monolix indivPred_mode", y = "mrgsolve IPRED")
-
-        p1 + p2
-      })
-
-      final_plot <- Reduce(`/`, plot_list)
-      mlx_verify_plot_obj(final_plot)
-      mlx_verify_msg(paste0("Verification complete\n", mlx_filter_status_text()))
-
+      res <- verify_monolix_translation(
+        model        = input$complete_model_editor,
+        project_path = model_data$mlxtran_path,
+        monolix_path = input$monolix_path,
+        components   = shiny::reactiveValuesToList(model_data)
+      )
+      mlx_verify_plot_obj(res$plot)
+      mlx_verify_msg(res$message)
     }, error = function(e) {
       mlx_verify_msg(paste("Error:", e$message))
     })
