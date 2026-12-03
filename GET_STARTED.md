@@ -236,22 +236,22 @@ sim <- run_vpc_sim(
 )
 ```
 
-The result holds `sim$obs_df` (the observations) and `sim$sim_df` (the replicates).
+The result holds `sim$obs_df` (the observations) and `sim$sim_df` (the replicates). `carry_list` names the columns copied into the simulation output; to split a VPC by a covariate later, add its name here (for example `c("EVID", "DVID", "ROW", "sex")`).
 
 ### 5. Render the VPC
 
-A VPC is described by a plot specification, the same one that sits under `plots:` in the YAML file the app writes. `dvid` picks the observation model:
+`render_vpc_plot()` takes the observations, the simulation and a list of plot settings. Anything you leave out gets a default, so the list only needs what you want to change:
 
 ```r
-spec <- vpc_spec_from_yaml(
-  list(plots = list(vpc1 = list(
-    dvid = 2, title = "Warfarin PD", x_label = "Time (h)", y_label = "PCA",
-    bins = "pretty", scales = "free_x"
-  ))),
-  "vpc1"
+settings <- list(
+  dvid    = 2,                  # which observation model to plot (y1 = 1, y2 = 2)
+  title   = "Warfarin PD",
+  x_label = "Time (h)",
+  y_label = "PCA",
+  bins    = "pretty"            # how the time axis is binned
 )
 
-p <- render_vpc_plot(sim$obs_df, sim$sim_df, spec,
+p <- render_vpc_plot(sim$obs_df, sim$sim_df, settings,
                      cat_covariate_all_categories = prep$cat_covariate_all_categories)
 ggplot2::ggsave("vpc.png", p, width = 7, height = 5, dpi = 150)
 ```
@@ -260,7 +260,7 @@ ggplot2::ggsave("vpc.png", p, width = 7, height = 5, dpi = 150)
   <img src="docs/get_started/11_script_vpc.png" alt="Visual predictive check of the warfarin PD observation model produced from a script" width="560">
 </p>
 
-Other plot settings go in the same list: `stratify` (a covariate, with `"median"`, `"quartiles"` or cut points for continuous ones), `lloq`, `logY`, `predCorr`, `xlim` and `ylim`, `obsdv` and `pici` to hide the observed points and the observed percentile lines, and so on.
+Other settings go in the same list, for example `lloq = 0.5` (adds a panel with the probability of being below the limit), `logY = TRUE`, `predCorr = TRUE`, `xlim = c(0, 96)`, `ylim = c(0, NA)`, `obsdv = FALSE` to hide the observed points, `pici = FALSE` to hide the observed percentile lines, and `stratify` to split the plot by a covariate carried in step 4, for example `stratify = list(sex = list(type = "categorical"))` or `stratify = list(wt = list(type = "continuous", method = "median"))`. The settings the app writes under `plots:` in its YAML file are these same entries, which is how a downloaded bundle reproduces an in-app plot.
 
 ### Reproducing an in-app result
 
