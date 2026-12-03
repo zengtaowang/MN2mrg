@@ -268,7 +268,7 @@ verify_monolix_translation <- function(model, project_path, monolix_path,
   f_var_names <- paste0("F_", cmt_names)
   defined_f   <- f_var_names[vapply(f_var_names, function(v)
     grepl(paste0("\\b", v, "\\s*="), code), logical(1))]
-  has_inf     <- any(
+  has_inf     <- "RATE" %in% names(dat) && any(
     dat$EVID == 1 & !is.na(dat$RATE) & dat$RATE > 0, na.rm = TRUE
   )
 
