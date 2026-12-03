@@ -985,7 +985,7 @@ read_structural_model <- function(structural_model_path) {
         structural_block_lines <- model[structural_line_idx]
         depot_lines <- transform_to_depot(structural_block_lines)
 
-        lib_model <- readLines(matched_file)
+        lib_model <- readLines(matched_file, warn = FALSE)
 
         has_ka_in_depot <- any(grepl("\\bka\\b", depot_lines))
 
