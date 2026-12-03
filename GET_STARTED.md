@@ -25,7 +25,7 @@ This guide is a visual tour of what MN2mrg can do. For installation details and 
    - [Step 3: Simulate](#step-3-simulate)
    - [Step 4: Reproduce outside the app](#step-4-reproduce-outside-the-app)
 5. [What the translator handles](#what-the-translator-handles)
-6. [Using MN2mrg from R code](#using-mn2mrg-from-r-code)
+6. [Using MN2mrg from R scripts](#using-mn2mrg-from-r-scripts)
 7. [Citing MN2mrg](#citing-mn2mrg)
 
 ---
@@ -167,18 +167,110 @@ Every VPC and forest plot can be exported. Use **Download YAML Config** to save 
 
 ---
 
-## Using MN2mrg from R code
+## Using MN2mrg from R scripts
 
-Every button in the app is a thin wrapper around an exported package function, so the same workflow can be scripted, embedded in a Quarto report, or run in batch. A minimal NONMEM translation:
+Every button in the app is a thin wrapper around an exported package function, so the same workflow can be scripted, embedded in a Quarto report, or run in batch. This walkthrough runs the Monolix route end to end on Monolix's own warfarin PK/PD demo (`demos/4.joint_models/4.1.continuous_PKPD`). The copy of the demo used here has a dataset filter, `removeLines: time>=100`, set in Monolix, and you will see MN2mrg pick it up on its own. Without a filter the verification message reads `Filters (auto): none detected` and the row counts below differ.
+
+You need R with MN2mrg installed (see [Install and launch](#install-and-launch)), a MonolixSuite installation, and a Monolix project that has been run, so that its result folder (the folder next to the `.mlxtran` file) exists.
 
 ```r
 library(MN2mrg)
 
-res <- nonmem2mrgsolve("path/to/run.mod")
-writeLines(res$code, "run.cpp")
+project <- "path/to/warfarin_PKPDturnover_project.mlxtran"
+monolix <- "path/to/MonolixSuite2024R1"
 ```
 
-See the [README](README.md#programmatic-use) for a complete scripted VPC example.
+### 1. Translate the project
+
+```r
+tr <- monolix2mrgsolve(project, monolix)
+writeLines(tr$code, "warfarin.cpp")
+```
+
+`tr$code` is the mrgsolve model. `tr$components` holds the pieces the later steps reuse, such as the observation-model map and the inter-occasion variability set-up.
+
+### 2. Verify the translation
+
+`verify_monolix_translation()` simulates the translated model with the estimates Monolix wrote to its result folder and compares it with Monolix's own `popPred` and `indivPred_mode`:
+
+```r
+ver <- verify_monolix_translation(tr$code, project, monolix, components = tr$components)
+cat(ver$message)
+#> Verification complete
+#> Filters (auto): removeLines: time>=100
+
+ver$plot                       # one row of PRED and IPRED panels per observation model
+head(ver$data$y1)              # Monolix's predictions next to the mrgsolve values (MRGPRED, MRGIPRED)
+```
+
+<p align="center">
+  <img src="docs/get_started/10_script_verification.png" alt="Verification plots from a script: mrgsolve PRED and IPRED against Monolix popPred and indivPred_mode for the two observation models of the warfarin demo, all on the identity line" width="520">
+</p>
+
+The second line of the message is the filter MN2mrg read from the project. Monolix did not use the rows at time 100 or later, so neither does the verification or the VPC: the raw data file has 511 rows and the prepared dataset below has 438.
+
+### 3. Prepare the dataset
+
+`monolix_dataset_opts()` loads the project and returns everything the data preparation needs (the column roles, the filter, the observation-model map). `prep_vpc_dataset()` then applies them to the raw data:
+
+```r
+opts <- monolix_dataset_opts(project, monolix)
+raw  <- data.table::fread(opts$data_info$dataFile, na.strings = ".")
+prep <- prep_vpc_dataset(raw, column_map = list(), mode = "monolix", opts = opts)
+nrow(prep$data)
+#> [1] 438
+```
+
+`column_map` stays empty for Monolix: the roles of the columns come from the project.
+
+### 4. Simulate
+
+```r
+sim <- run_vpc_sim(
+  mod_path      = "warfarin.cpp",
+  data          = prep$data,
+  n_rep         = 100,
+  carry_list    = c("EVID", "DVID", "ROW"),
+  parallel_mode = "local",
+  seed          = 1234
+)
+```
+
+The result holds `sim$obs_df` (the observations) and `sim$sim_df` (the replicates).
+
+### 5. Render the VPC
+
+A VPC is described by a plot specification, the same one that sits under `plots:` in the YAML file the app writes. `dvid` picks the observation model:
+
+```r
+spec <- vpc_spec_from_yaml(
+  list(plots = list(vpc1 = list(
+    dvid = 2, title = "Warfarin PD", x_label = "Time (h)", y_label = "PCA",
+    bins = "pretty", scales = "free_x"
+  ))),
+  "vpc1"
+)
+
+p <- render_vpc_plot(sim$obs_df, sim$sim_df, spec,
+                     cat_covariate_all_categories = prep$cat_covariate_all_categories)
+ggplot2::ggsave("vpc.png", p, width = 7, height = 5, dpi = 150)
+```
+
+<p align="center">
+  <img src="docs/get_started/11_script_vpc.png" alt="Visual predictive check of the warfarin PD observation model produced from a script" width="560">
+</p>
+
+Other plot settings go in the same list: `stratify` (a covariate, with `"median"`, `"quartiles"` or cut points for continuous ones), `lloq`, `logY`, `predCorr`, `xlim` and `ylim`, `obsdv` and `pici` to hide the observed points and the observed percentile lines, and so on.
+
+### Reproducing an in-app result
+
+The app's **Download Reproducibility Bundle** writes the same steps as a script, `vpc_script.R`, plus `vpc_config.yaml` with the settings you chose. To rerun it:
+
+```sh
+Rscript vpc_script.R
+```
+
+from the folder that holds the two files. The plots are written to the `vpc_output` folder. The YAML records the paths of the project, the model and the MonolixSuite installation, so edit them if you move the bundle to another machine.
 
 ---
 
