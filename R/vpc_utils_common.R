@@ -783,8 +783,9 @@ render_vpc_plot <- function(obs, sim, vpc_spec,
   censor     <- isTRUE(vpc_spec$censor)
   smooth     <- isTRUE(vpc_spec$smooth %||% TRUE)
   show_legend <- isTRUE(vpc_spec$show_legend %||% TRUE)
-  pi         <- vpc_spec$pi  %||% c(0.05, 0.95)
-  ci         <- vpc_spec$ci  %||% c(0.025, 0.975)
+  # [[ ]] matches names exactly; `$` would take `pici` or `pi_fill` for `pi`
+  pi         <- vpc_spec[["pi"]] %||% c(0.05, 0.95)
+  ci         <- vpc_spec[["ci"]] %||% c(0.025, 0.975)
   xlim_vals  <- vpc_spec$xlim
   ylim_vals  <- vpc_spec$ylim
   x_breaks   <- if (!is.null(vpc_spec$x_breaks)) sort(as.numeric(unlist(vpc_spec$x_breaks))) else NULL
