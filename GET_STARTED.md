@@ -187,7 +187,86 @@ tr <- monolix2mrgsolve(project, monolix)
 writeLines(tr$code, "warfarin.cpp")
 ```
 
-`tr$code` is the mrgsolve model. `tr$components` holds the pieces the later steps reuse, such as the observation-model map and the inter-occasion variability set-up.
+`tr$code` is the mrgsolve model. `tr$components` holds the pieces the later steps reuse, such as the observation-model map and the inter-occasion variability set-up. `cat(tr$code, sep = "\n")` prints the model; for the warfarin demo it is:
+
+```cpp
+$PROB
+Autotranslated from monolix: path/to/warfarin_PKPDturnover_project.mlxtran
+Wafarrin PKPD model.
+
+$PARAM @annotated
+ka_pop       : 0.543557   : ka population parameter
+V_pop        : 7.57748    : V population parameter
+Cl_pop       : 0.140164   : Cl population parameter
+R0_pop       : 97.0772    : R0 population parameter
+kout_pop     : 0.0504431  : kout population parameter
+Imax_pop     : 0.999956   : Imax population parameter
+IC50_pop     : 1.05571    : IC50 population parameter
+beta_V_lw70  : 0.885984   : V_lw70 covariate effect
+beta_Cl_lw70 : 0.582565   : Cl_lw70 covariate effect
+wt           : 1          : wt as covariate
+age          : 1          : age as covariate
+sex          : 0          : sex as covariate
+DVID         : 1          : Observation ID
+
+$OMEGA @annotated
+omega_ka       : 0.612354   : IIV on ka
+omega_V        : 0.0213271  : IIV on V
+omega_Cl       : 0.0712882  : IIV on Cl
+omega_R0       : 3.80641e-05 : IIV on R0
+omega_kout     : 0.012212   : IIV on kout
+omega_Imax     : 3.3582     : IIV on Imax
+omega_IC50     : 0.154192   : IIV on IC50
+
+$SIGMA @annotated
+a1           : 0.638789   : ADD ERROR for DVID 1
+b1           : 0.00175263 : PROP ERROR for DVID 1
+a2           : 9.38442    : ADD ERROR for DVID 2
+
+$CMT
+Ad
+Ac
+R
+
+$MAIN
+double lw70 = log(wt/70.0);
+double ka = exp(log(ka_pop) + omega_ka);
+double V = exp(log(V_pop) + beta_V_lw70*lw70 + omega_V);
+double Cl = exp(log(Cl_pop) + beta_Cl_lw70*lw70 + omega_Cl);
+double R0 = exp(log(R0_pop) + omega_R0);
+double kout = exp(log(kout_pop) + omega_kout);
+double odds_Imax = exp(log( Imax_pop / ( 1 - Imax_pop ) ) + omega_Imax);
+double Imax = odds_Imax / (1.0 + odds_Imax);
+double IC50 = exp(log(IC50_pop) + omega_IC50);
+double R_0 = R0;
+double kin = R0 * kout;
+
+$ODE
+double Cc = Ac/V;
+
+// Differential equations
+dxdt_Ad = -ka * Ad;
+dxdt_Ac = ka * Ad - (Cl/V) * Ac;
+dxdt_R = kin * (1 - Imax * Cc/(Cc+IC50)) - kout * R;
+
+$TABLE
+double y1_ = Cc + (a1 + b1*Cc);
+double y2_ = R + a2;
+
+double Y = y1_;  // Default (DVID=1)
+if(DVID==2){
+  Y = y2_;
+}
+
+$CAPTURE Y Cc
+```
+
+A few things to notice:
+
+- The population values in `$PARAM` and the variances in `$OMEGA` and `$SIGMA` are the final estimates read from the project's result folder. A covariate effect such as `beta_V_lw70` and the transformation `lw70 = log(wt/70.0)` come from the covariate set-up in Monolix.
+- Covariates (`wt`, `age`, `sex`) are parameters with default values, so you can change them when you simulate a different subject.
+- Both observation models are in `$TABLE`: `DVID` selects `y1_` (the PK concentration) or `y2_` (the PD response) as the output `Y`.
+- The `$PROB` text records the project the model came from (the real file path appears on that line; it is shortened here).
 
 ### 2. Verify the translation
 
