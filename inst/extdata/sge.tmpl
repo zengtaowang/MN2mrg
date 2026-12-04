@@ -1,9 +1,10 @@
 # clustermq SGE array-job template for VPC replicate dispatch.
 #
-# HPC dispatch is disabled in this release (see NEWS.md); this template ships
-# as reference infrastructure for run_vpc_sim(parallel_mode = "hpc"). It is a
-# starting point, not a working default: every site-specific line below has to
-# be edited for your own cluster before it will submit anything.
+# HPC dispatch is off unless the deployment sets MN2MRG_VPC_HPC=true. This
+# template is the generic default for run_vpc_sim(parallel_mode = "hpc"). It is
+# a starting point, not a working default: every site-specific line below has
+# to be edited for your own cluster before it will submit anything. To use an
+# edited copy, point MN2MRG_SGE_TEMPLATE at it.
 #
 # The {{ ... }} placeholders are filled by clustermq::fill_template(). All of
 # job_name, n_jobs, auth and master are supplied by clustermq itself; log_file

@@ -93,15 +93,16 @@ if (MONOLIX_AVAILABLE) {
 }
 
 # --- VPC execution mode ---------------------------------------------------
-# HPC dispatch is switched off for this release. VPC simulations run
-# in-process on whichever host is serving this app; nothing is submitted to a
-# scheduler, and the app never assumes one exists. The SGE/clustermq
-# infrastructure below and in run_vpc_sim() is deliberately retained for the
-# follow-on work that will let users declare their own cluster connection.
+# HPC dispatch is switched off by default. VPC simulations run in-process on
+# whichever host is serving this app; nothing is submitted to a scheduler, and
+# the app never assumes one exists. The SGE/clustermq infrastructure below and
+# in run_vpc_sim() is retained for deployments that have their own cluster.
 #
-# Re-enabling is this constant plus dropping the shinyjs::disable() call that
-# greys the radio choice out in the server.
-VPC_HPC_ENABLED <- FALSE
+# A deployment that does can turn it on by setting MN2MRG_VPC_HPC=true before
+# the app starts, and supply its own job template through MN2MRG_SGE_TEMPLATE
+# (below). Unset, the app behaves as before.
+VPC_HPC_ENABLED <- tolower(Sys.getenv("MN2MRG_VPC_HPC", "false")) %in%
+  c("true", "1", "yes")
 
 # Resolve the execution mode server-side rather than trusting the radio
 # button. Shiny inputs are client-supplied, so a greyed-out choice is a UI
@@ -124,12 +125,20 @@ vpc_parallel_mode <- function(input) {
 # retries as system.file(paste0(template, ".tmpl"), package = "clustermq",
 # mustWork = TRUE), which aborts with the bare message "no file found" during
 # pool setup, before a single job is submitted. That is undiagnosable from the
-# UI and reads like a cluster fault. The real template ships at
-# inst/extdata/sge.tmpl.
-sge_template <- system.file("extdata", "sge.tmpl", package = "MN2mrg")
-if (!nzchar(sge_template))
-  stop("SGE job template not found in the installed MN2mrg package ",
-       "(expected inst/extdata/sge.tmpl).")
+# UI and reads like a cluster fault. The shipped template is
+# inst/extdata/sge.tmpl; MN2MRG_SGE_TEMPLATE replaces it with a template for
+# the deployment's own cluster.
+sge_template <- Sys.getenv("MN2MRG_SGE_TEMPLATE", "")
+if (nzchar(sge_template)) {
+  if (!file.exists(sge_template))
+    stop("MN2MRG_SGE_TEMPLATE points to a file that does not exist: ",
+         sge_template)
+} else {
+  sge_template <- system.file("extdata", "sge.tmpl", package = "MN2mrg")
+  if (!nzchar(sge_template))
+    stop("SGE job template not found in the installed MN2mrg package ",
+         "(expected inst/extdata/sge.tmpl).")
+}
 options(
   clustermq.scheduler = "SGE",
   clustermq.template  = sge_template
@@ -736,10 +745,13 @@ ui <- dashboardPage(
                                  choices = c("Local (sequential)" = "local",
                                              "HPC (SGE/clustermq)" = "hpc"),
                                  selected = "local", inline = TRUE),
-                    helpText("Simulations run in this app's own R session, on the host serving",
-                             "the app. No job is submitted to a scheduler. HPC dispatch is",
-                             "disabled in this release; a later release will let you declare",
-                             "your own cluster connection."),
+                    helpText(if (VPC_HPC_ENABLED)
+                               paste("Local runs the simulations in this app's own R session.",
+                                     "HPC submits them as an SGE array job through clustermq.")
+                             else
+                               paste("Simulations run in this app's own R session, on the host",
+                                     "serving the app. No job is submitted to a scheduler.",
+                                     "HPC dispatch is off unless the deployment enables it.")),
                     conditionalPanel(
                       condition = "input.vpc_parallel_mode == 'hpc'",
                       numericInput("vpc_n_jobs", "Number of HPC Jobs:", value = 10, min = 1, max = 200)
@@ -3895,10 +3907,7 @@ library(data.table)
         file.path(bundle_dir, "vpc_script.R")
       )
       if (is_hpc) {
-        file.copy(
-          system.file("extdata", "sge.tmpl", package = "MN2mrg"),
-          file.path(bundle_dir, "sge.tmpl")
-        )
+        file.copy(sge_template, file.path(bundle_dir, "sge.tmpl"))
       }
 
       zip_path <- normalizePath(file, mustWork = FALSE)
