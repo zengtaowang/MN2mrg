@@ -31,7 +31,7 @@ post-estimation workflow:
 
 ## Status
 
-Version 0.0.1.0000, in active development. The API may still change
+Version 0.1.0, in active development. The API may still change
 between versions.
 
 ## Installation
