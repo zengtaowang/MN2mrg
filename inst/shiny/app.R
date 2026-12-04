@@ -447,8 +447,11 @@ ui <- dashboardPage(
                   br(),
                   fluidRow(
                     box(width = 12, title = "Monolix Project",
-                        textInput("monolix_path", "MonolixSuite Path", 
-                                  value = "/example/path/to/monolix/MonolixSuite2024R1"),
+                        # A deployment can pre-fill this by setting
+                        # MN2MRG_MONOLIX_PATH before the app is loaded.
+                        textInput("monolix_path", "MonolixSuite Path",
+                                  value = Sys.getenv("MN2MRG_MONOLIX_PATH",
+                                                     "/example/path/to/monolix/MonolixSuite2024R1")),
                         textInput("project_path", "Monolix Project Path (.mlxtran)", 
                                   value = ""),
                         actionButton("load_project", "Load Project", class = "btn-primary"),
