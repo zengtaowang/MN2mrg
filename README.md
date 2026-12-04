@@ -21,8 +21,10 @@ post-estimation workflow:
   Monolix or NONMEM wrote
 * Dosing regimen exploration
 * Sensitivity analysis
-* Visual predictive checks (VPC), simulated in-session on the host
-  running the app (no job scheduler required)
+* Visual predictive checks (VPC), simulated in the R session that runs
+  the app, so no cluster or job scheduler is needed. Running the
+  simulation in parallel on a cluster or job scheduler may be enabled in
+  the future.
 * Forest plots for covariate effects
 * Reproducibility bundles (download a `.zip` that regenerates the VPC
   off-app for submission archives; the script needs MN2mrg installed)
