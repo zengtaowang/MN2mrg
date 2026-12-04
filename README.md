@@ -1,12 +1,14 @@
 # MN2mrg
 
-For a visual tour of the app with screenshots, see
-[GET_STARTED.md](GET_STARTED.md).
-
 An R package with a Shiny front end for translating population
 pharmacokinetic and pharmacodynamic (PK/PD) models from Monolix and
-NONMEM into mrgsolve, and for running the downstream simulations a
-pharmacometrician typically needs after estimation.
+NONMEM into [mrgsolve](https://mrgsolve.org), and for running the
+downstream work a pharmacometrician typically needs after estimation.
+
+**New here?** Start with [Getting Started](GET_STARTED.md). It links to a
+step-by-step guide for the app, with screenshots
+([Using the MN2mrg app](docs/guide_app.md)), and one for R code
+([Using MN2mrg from R scripts](docs/guide_scripts.md)).
 
 ## Why
 
@@ -15,20 +17,22 @@ is time-consuming, error-prone, and repetitive across projects.
 MN2mrg automates the translation and integrates it with the
 post-estimation workflow:
 
+* Verification of the translation against the PRED and IPRED that
+  Monolix or NONMEM wrote
 * Dosing regimen exploration
 * Sensitivity analysis
-* Visual predictive checks (VPC), simulated in-session on the host
-  running the app (no job scheduler required)
+* Visual predictive checks (VPC), simulated in the R session that runs
+  the app, so no cluster or job scheduler is needed. Running the
+  simulation in parallel on a cluster or job scheduler may be enabled in
+  the future.
 * Forest plots for covariate effects
 * Reproducibility bundles (download a `.zip` that regenerates the VPC
   off-app for submission archives; the script needs MN2mrg installed)
 
 ## Status
 
-Version 0.0.1.0000, in active development. The source has been
-restructured into a proper R package: exported functions live under
-`R/`, the Shiny app lives at `inst/shiny/app.R`, and
-`MN2mrg::run_app()` is the single entry point.
+Version 0.0.1.0000, in active development. The API may still change
+between versions.
 
 ## Installation
 
@@ -41,12 +45,12 @@ remotes::install_github("zengtaowang/MN2mrg")
 devtools::install()
 ```
 
-`lixoftConnectors` is required for Monolix
-model translation (the package installs and its NONMEM-only paths run
-without it). It ships
-with MonolixSuite; see
-<https://monolixsuite.slp-software.com/r-functions/2024R1/package-lixoftconnectors>
-for installation instructions.
+R (>= 4.4.0) is required.
+
+Translating a **Monolix** project also needs the `lixoftConnectors` R
+package, which ships with MonolixSuite, and a MonolixSuite installation.
+See the [lixoftConnectors installation instructions](https://monolixsuite.slp-software.com/r-functions/2024R1/package-lixoftconnectors).
+NONMEM translation does not need either.
 
 ## Launching the Shiny app
 
@@ -60,9 +64,23 @@ run_app()
 
 ## Programmatic use
 
-The translation functions can be called directly, for example to
-translate a model in a batch job. The Dosing Simulation and Sensitivity
-Analysis tabs are app-only and have no package function.
+Most of the workflow is available as package functions, for scripts, batch
+jobs or Quarto reports. The Dosing Simulation and Sensitivity Analysis tabs
+are app-only and have no package function.
+[Using MN2mrg from R scripts](docs/guide_scripts.md) walks through the
+Monolix route with runnable code.
+
+| Task | Functions |
+| --- | --- |
+| Translate a model | `nonmem2mrgsolve()`, `monolix2mrgsolve()` |
+| Verify the translation | `verify_nonmem_translation()`, `verify_monolix_translation()` |
+| Read and prepare a dataset | `read_nonmem_data()`, `monolix_dataset_opts()`, `prep_vpc_dataset()` |
+| Simulate and plot a VPC | `run_vpc_sim()`, `render_vpc_plot()`, `vpc_spec_from_yaml()` |
+| Launch the app | `run_app()` |
+
+The other exported functions (`set_option()`, `read_ext()`, `init_quarto()`,
+`plot_quarto()`, `render_quarto()`) support the scripts that the app
+downloads. Each function has a help page, for example `?verify_monolix_translation`.
 
 ### Translate a NONMEM model
 
@@ -99,6 +117,8 @@ The VPC and forest-plot tabs can download a script that regenerates the
 result outside the app. Both scripts call `library(MN2mrg)`, so the package
 must be installed on the machine that runs them. The VPC script records
 the MN2mrg version it was generated with in a comment next to that call.
+A VPC bundle is `vpc_config.yaml` plus `vpc_script.R`; run it with
+`Rscript vpc_script.R` from the folder that holds them.
 
 ## Development
 
@@ -115,10 +135,13 @@ MN2mrg/
 ├── inst/
 │   ├── shiny/app.R              Shiny app source (run_app() launches this)
 │   ├── templates/               forest_template.R, copied into the forest bundle
+│   ├── www/                     Stylesheet for the app
 │   └── extdata/
 │       ├── monolix_library_models/  Monolix PK library structural models
 │       └── sge.tmpl             SGE template, retained but unused (HPC off)
 ├── man/                        Roxygen-generated .Rd (do not hand-edit)
+├── docs/                       Guides (app and scripts) and their figures
+├── GET_STARTED.md              Introduction and links to the guides
 ├── DESCRIPTION                 Package metadata + dependencies
 └── NAMESPACE                   Roxygen-generated exports/imports
 ```
@@ -126,8 +149,10 @@ MN2mrg/
 ## Authors
 
 * Zengtao Wang, original author
-* Miles Samuel, interim maintainer for the R package refactor
+* Samuel Miles, interim maintainer for the R package refactor
 * Mike Heathman, NONMEM and VPC contributor
+* Se Jin Kim, contributor
+* Nieves Vélez de Mendizábal, sponsor
 * Eli Lilly and Company, copyright holder
 
 ## License

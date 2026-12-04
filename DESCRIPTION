@@ -5,9 +5,16 @@ Authors@R: c(
     person("Zengtao", "Wang", , "zengtao.wang@lilly.com",
            role = c("aut", "cre"),
            comment = "Original author of the Shiny app"),
-    person("Miles", "Samuel", , "miles_samuel@lilly.com",
+    person("Samuel", "Miles",
            role = "aut",
-           comment = "Tanslator to an R package"),
+           comment = "Translator to an R package"),
+    person("Mike", "Heathman",
+           role = "ctb",
+           comment = "NONMEM and VPC contributor"),
+    person("Se Jin", "Kim",
+           role = "ctb"),
+    person("Nieves", "Vélez de Mendizábal",
+           role = "spn"),
     person("Eli Lilly and Company", ,
            role = c("cph", "fnd"))
   )
