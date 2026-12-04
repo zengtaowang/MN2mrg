@@ -7,8 +7,12 @@
 #' Build an ADM number to dosing-compartment mapping from a Monolix PK block
 #'
 #' Parse the `PK:` block of cleaned mlxtran lines to produce a mapping from
-#' `adm=` numbers to the actual dosing-compartment name used by the
-#' translated mrgsolve model. When a `depot()` call specifies `ka=`
+#' administration numbers to the actual dosing-compartment name(s) used by
+#' the translated mrgsolve model. The administration number may be spelled
+#' `adm=` or `type=` in `depot()`; both are valid Monolix syntax. Several
+#' `depot()` calls can share one number (a split absorption pathway), so each
+#' number maps to a character vector of one or more targets. When a `depot()`
+#' call specifies `ka=`
 #' (first-order absorption), the translated model doses into a synthetic
 #' `<target>_depot` compartment (see [extract_depot_info()]'s
 #' `target_counts` naming), not into the target itself. Must mirror
@@ -17,8 +21,9 @@
 #'
 #' @param clean_lines Character vector. Comment-stripped Monolix model text.
 #'
-#' @return Named list mapping `adm` numbers (as strings) to compartment
-#'   names, e.g. `list("1" = "Ac_depot", "2" = "Ad")`.
+#' @return Named list mapping administration numbers (as strings) to
+#'   character vectors of compartment names, e.g.
+#'   `list("1" = c("A1_depot", "T1_depot"), "2" = "Ad")`.
 #'
 #' @keywords internal
 extract_adm_to_target <- function(clean_lines) {
@@ -40,7 +45,7 @@ extract_adm_to_target <- function(clean_lines) {
   adm_to_target <- list()
   target_counts <- list()
   for (line in depot_lines) {
-    adm_match    <- stringr::str_match(line, "adm\\s*=\\s*([0-9]+)")
+    adm_match    <- stringr::str_match(line, "(?:adm|type)\\s*=\\s*([0-9]+)")
     target_match <- stringr::str_match(line, "target\\s*=\\s*([a-zA-Z0-9_]+)")
     if (is.na(adm_match[1, 2]) || is.na(target_match[1, 2])) next
     target <- target_match[1, 2]
@@ -58,7 +63,8 @@ extract_adm_to_target <- function(clean_lines) {
       cmt_name <- target
     }
 
-    adm_to_target[[adm_match[1, 2]]] <- cmt_name
+    adm_key <- adm_match[1, 2]
+    adm_to_target[[adm_key]] <- c(adm_to_target[[adm_key]], cmt_name)
   }
   adm_to_target
 }
@@ -147,6 +153,11 @@ prepare_monolix_dataset <- function(data, opts = list()) {
     # "ignore" and would otherwise vanish before the TAD rename step runs).
     if (!is.null(opts$tad_col) && nchar(opts$tad_col) > 0)
       ignore_cols <- setdiff(ignore_cols, opts$tad_col)
+    # ROW is the synthetic raw-file row index added by prep_vpc_dataset() (it
+    # overwrites any raw column of that name). A raw dataset can have its own
+    # "ROW" column tagged "ignore"; dropping it here would remove the index
+    # that Verification and the VPC join on.
+    ignore_cols <- setdiff(ignore_cols, "ROW")
     ignore_cols <- ignore_cols[ignore_cols %in% names(data)]
     if (length(ignore_cols) > 0)
       data <- dplyr::select(data, -dplyr::all_of(ignore_cols))
@@ -210,10 +221,12 @@ prepare_monolix_dataset <- function(data, opts = list()) {
 
   # -- Step 5: CMT assignment --
   if ("ADM" %in% toupper(names(data)) && !is.null(mlxtran_lines)) {
-    adm_col        <- names(data)[toupper(names(data)) == "ADM"]
-    adm_cmt_lookup <- unlist(extract_adm_to_target(mlxtran_lines))
-    data <- data %>%
-      dplyr::mutate(CMT = adm_cmt_lookup[as.character(.data[[adm_col]])])
+    adm_col       <- names(data)[toupper(names(data)) == "ADM"]
+    adm_to_target <- extract_adm_to_target(mlxtran_lines)
+
+    adm_key   <- as.character(data[[adm_col]])
+    targets   <- adm_to_target[adm_key]
+    n_targets <- lengths(targets)
 
     # Dosing rows (EVID==1) whose ADM value has no depot() target in THIS
     # structural model represent administration of a compound/route the
@@ -222,12 +235,33 @@ prepare_monolix_dataset <- function(data, opts = list()) {
     # rather than routing them into a bogus CMT. mrgsolve rejects a dosing
     # record on an unmatched compartment name outright ("event record cmt
     # must be between 1 and N"), it doesn't silently ignore it.
-    unmapped_dose <- is.na(data$CMT) & data$EVID == 1
-    if (any(unmapped_dose, na.rm = TRUE))
-      data <- data[!unmapped_dose, ]
+    unmapped_dose <- n_targets == 0 & data$EVID == 1
+    if (any(unmapped_dose, na.rm = TRUE)) {
+      data      <- data[!unmapped_dose, ]
+      targets   <- targets[!unmapped_dose]
+      n_targets <- n_targets[!unmapped_dose]
+    }
 
-    data <- data %>%
-      dplyr::mutate(CMT = dplyr::if_else(is.na(CMT), "OBS", CMT))
+    # A dosing row whose ADM is shared by multiple depot() targets (a split
+    # absorption pathway, e.g. two `depot(type=1, ...)` calls dividing one
+    # administration between two compartments) is ONE Monolix administration
+    # event that gets routed fractionally into each target via its own
+    # bioavailability (the F_<cmt> lines extract_depot_info() already
+    # generates in mlx_parse_utils.R). mrgsolve has no equivalent of a
+    # single dosing record hitting multiple compartments at once, so expand
+    # it into one dosing row per target -- each row keeps the full AMT/TIME,
+    # and the per-compartment F_ hook scales it down to its correct fraction.
+    dose_split <- n_targets > 1 & data$EVID == 1
+    row_reps   <- ifelse(dose_split, n_targets, 1L)
+
+    expanded_cmt <- unlist(lapply(seq_along(targets), function(i) {
+      if (n_targets[i] == 0) "OBS"
+      else if (dose_split[i]) targets[[i]]
+      else targets[[i]][[1]]
+    }))
+
+    data <- data[rep(seq_len(nrow(data)), row_reps), ]
+    data$CMT <- expanded_cmt
   }
   if (!"CMT" %in% names(data))
     data <- dplyr::mutate(data, CMT = dplyr::if_else(EVID == 1, 1, 0))
@@ -443,11 +477,21 @@ parse_mlx_dataset_filters <- function(mlxtran_path, id_col = "ID") {
   # multi-word text, or hyphens misread as subtraction). Auto-quote the RHS
   # of a simple "col OP rest" comparison unless it's already numeric or
   # quoted, so it parses as an R string comparison instead.
+  #
+  # Exception: leftCensored/rightCensored/observed are Monolix's reserved
+  # DSL keywords for the state of a use=censored column (e.g.
+  # "BQL==leftCensored"), not strings in the data -- the column itself is
+  # numeric (0 = observed, 1 = left-censored/BLQ, -1 = right-censored).
+  # Quoting them would make the comparison never match, silently turning the
+  # filter into a no-op.
+  censoring_keywords <- c(leftCensored = "1", rightCensored = "-1", observed = "0")
   quote_bareword_rhs <- function(cond) {
     m <- regmatches(cond, regexec("^\\s*([A-Za-z_][A-Za-z0-9_.]*)\\s*(==|!=)\\s*(.+?)\\s*$",
                                    cond, perl = TRUE))[[1]]
     if (length(m) != 4) return(cond)
     col <- m[2]; op <- m[3]; rhs <- m[4]
+    if (rhs %in% names(censoring_keywords))
+      return(paste0(col, " ", op, " ", censoring_keywords[[rhs]]))
     if (grepl("^-?[0-9]+(\\.[0-9]+)?$", rhs) || grepl("^(['\"]).*\\1$", rhs)) return(cond)
     paste0(col, " ", op, " \"", gsub('"', '\\\\"', rhs), "\"")
   }

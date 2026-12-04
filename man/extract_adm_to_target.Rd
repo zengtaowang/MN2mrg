@@ -10,13 +10,18 @@ extract_adm_to_target(clean_lines)
 \item{clean_lines}{Character vector. Comment-stripped Monolix model text.}
 }
 \value{
-Named list mapping \code{adm} numbers (as strings) to compartment
-names, e.g. \code{list("1" = "Ac_depot", "2" = "Ad")}.
+Named list mapping administration numbers (as strings) to
+character vectors of compartment names, e.g.
+\code{list("1" = c("A1_depot", "T1_depot"), "2" = "Ad")}.
 }
 \description{
 Parse the \verb{PK:} block of cleaned mlxtran lines to produce a mapping from
-\verb{adm=} numbers to the actual dosing-compartment name used by the
-translated mrgsolve model. When a \code{depot()} call specifies \verb{ka=}
+administration numbers to the actual dosing-compartment name(s) used by
+the translated mrgsolve model. The administration number may be spelled
+\verb{adm=} or \verb{type=} in \code{depot()}; both are valid Monolix syntax. Several
+\code{depot()} calls can share one number (a split absorption pathway), so each
+number maps to a character vector of one or more targets. When a \code{depot()}
+call specifies \verb{ka=}
 (first-order absorption), the translated model doses into a synthetic
 \verb{<target>_depot} compartment (see \code{\link[=extract_depot_info]{extract_depot_info()}}'s
 \code{target_counts} naming), not into the target itself. Must mirror
