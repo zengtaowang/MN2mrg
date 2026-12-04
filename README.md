@@ -62,6 +62,11 @@ run_app()
 `run_app()` forwards its arguments to `shiny::runApp()`, so
 `run_app(port = 8080, launch.browser = FALSE)` works as expected.
 
+To pre-fill the "MonolixSuite Path" box on the Monolix tab, for example in a
+shared deployment, set the `MN2MRG_MONOLIX_PATH` environment variable before
+the app starts, such as
+`Sys.setenv(MN2MRG_MONOLIX_PATH = "/path/to/MonolixSuite2024R1")`.
+
 ## Programmatic use
 
 Most of the workflow is available as package functions, for scripts, batch
