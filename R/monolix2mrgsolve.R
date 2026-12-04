@@ -858,7 +858,19 @@ monolix2mrgsolve <- function(project_path, monolix_path,
   error_model <- lixoftConnectors::getContinuousObservationModel()
   error_model_distribution <- error_model$distribution
   error_model_formula <- error_model$formula
-  
+
+  # Look up each observation's sigma_info (a_name/b_name/a_param/b_param,
+  # computed above) by observation variable name, so the loop below can swap
+  # a FIXED sigma parameter's baked-in literal back to its symbolic $SIGMA
+  # name.
+  sigma_by_obsvar <- if (!is.null(dvid_map) && nrow(dvid_map) > 0) {
+    setNames(sigma_params, dvid_map$obs_variable)
+  } else if (length(sigma_params) == 1 && length(error_model_formula) == 1) {
+    setNames(sigma_params, names(error_model_formula))
+  } else {
+    list()
+  }
+
   # Convert error model formulas to $TABLE equations
   error_model_lines <- map2_chr(
     names(error_model_formula),
@@ -866,11 +878,41 @@ monolix2mrgsolve <- function(project_path, monolix_path,
     function(var_name, formula) {
       # Get the distribution type for this variable
       dist_type <- error_model_distribution[var_name]
-      
+
       # Remove the newline and trim whitespace
       formula <- str_trim(str_replace(formula, "\\n$", ""))
-      
-      # Remove the " * e" or " *e" or "*e" at the end
+
+      # Monolix substitutes a FIXED sigma parameter's literal numeric value
+      # directly into this formula (an estimated one stays symbolic, e.g.
+      # "b5*FASPR"), but the $SIGMA block always declares the symbolic name
+      # (sigma_info$a_name/b_name) with variance = param^2, so that name
+      # already IS the fully scaled residual draw. Swap any baked-in literal
+      # back to the symbolic name (matched by numeric value, since Monolix's
+      # formatting of the literal need not match R's) so a FIXED sigma
+      # behaves like an estimated one: zero_re() can zero it for
+      # deterministic PRED/IPRED, and it draws real variability for a VPC,
+      # instead of being a permanent offset baked into every prediction.
+      sigma_info <- sigma_by_obsvar[[var_name]]
+      if (!is.null(sigma_info)) {
+        for (cand in list(list(val = sigma_info$a_param, name = sigma_info$a_name),
+                          list(val = sigma_info$b_param, name = sigma_info$b_name))) {
+          if (is.na(cand$val) || is.null(cand$name)) next
+          m <- gregexpr("-?[0-9]+\\.?[0-9]*(?:[eE][+-]?[0-9]+)?", formula, perl = TRUE)[[1]]
+          if (m[1] == -1) next
+          lens <- attr(m, "match.length")
+          toks <- suppressWarnings(as.numeric(substring(formula, m, m + lens - 1)))
+          hit  <- which(!is.na(toks) & abs(toks - cand$val) < 1e-6 * max(1, abs(cand$val)))
+          if (length(hit)) {
+            i <- hit[1]
+            formula <- paste0(substring(formula, 1, m[i] - 1), cand$name,
+                              substring(formula, m[i] + lens[i]))
+          }
+        }
+      }
+
+      # Remove the " * e" or " *e" or "*e" at the end -- the symbolic sigma
+      # name substituted above already represents the complete scaled
+      # residual, so no further multiplier is needed once it is in place.
       formula <- str_replace(formula, "\\s*\\*\\s*e\\s*$", "")
       
       if (dist_type == "logNormal") {
