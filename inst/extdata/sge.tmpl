@@ -6,7 +6,10 @@
 # to be edited for your own cluster before it will submit anything. To use an
 # edited copy, point MN2MRG_SGE_TEMPLATE at it.
 #
-# The {{ ... }} placeholders are filled by clustermq::fill_template(). All of
+# The double-brace placeholders are filled by clustermq::fill_template(). Do
+# not write a pair of braces in a comment, not even to describe them:
+# clustermq reads every pair as a placeholder and fails with "Template values
+# required but not provided". All of
 # job_name, n_jobs, auth and master are supplied by clustermq itself; log_file
 # keeps a `| /dev/null` default because run_vpc_sim() passes a real path but a
 # direct clustermq::Q() caller may not, and a defaultless placeholder would
