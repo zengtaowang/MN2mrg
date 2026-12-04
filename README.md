@@ -23,8 +23,8 @@ post-estimation workflow:
 * Sensitivity analysis
 * Visual predictive checks (VPC), simulated in the R session that runs
   the app, so no cluster or job scheduler is needed. Running the
-  simulation in parallel on a cluster or job scheduler may be enabled in
-  the future.
+  simulation in parallel as an SGE array job through clustermq is off by
+  default; a deployment with its own cluster can enable it (see below).
 * Forest plots for covariate effects
 * Reproducibility bundles (download a `.zip` that regenerates the VPC
   off-app for submission archives; the script needs MN2mrg installed)
@@ -66,6 +66,12 @@ To pre-fill the "MonolixSuite Path" box on the Monolix tab, for example in a
 shared deployment, set the `MN2MRG_MONOLIX_PATH` environment variable before
 the app starts, such as
 `Sys.setenv(MN2MRG_MONOLIX_PATH = "/path/to/MonolixSuite2024R1")`.
+
+To let VPC simulations run in parallel on your own SGE cluster, set
+`MN2MRG_VPC_HPC=true` before the app starts and install `clustermq`. The
+shipped `inst/extdata/sge.tmpl` is a generic starting point; point
+`MN2MRG_SGE_TEMPLATE` at a template written for your cluster. The compute
+nodes must be able to read the model and write the worker logs.
 
 ## Programmatic use
 

@@ -47,7 +47,7 @@ Before simulating, check that the mrgsolve model reproduces the original fit. MN
 
 Once verified, the model is available to every simulation module.
 
-**Visual predictive checks.** Choose the VPC type, axis variables, binning, and prediction intervals, then simulate in the R session that runs the app, so no cluster or job scheduler is needed (parallel simulation on a cluster may be enabled in the future). Multi-endpoint models are supported through DVID selection; the example shows the output for DVID 2.
+**Visual predictive checks.** Choose the VPC type, axis variables, binning, and prediction intervals, then simulate in the R session that runs the app, so no cluster or job scheduler is needed (parallel simulation on your own SGE cluster is off by default; see the README). Multi-endpoint models are supported through DVID selection; the example shows the output for DVID 2.
 
 <p align="center">
   <img src="get_started/06_vpc.png" alt="VPC module: plot configuration setup and example VPC output for DVID 2" width="900">
