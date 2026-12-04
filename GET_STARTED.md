@@ -144,11 +144,13 @@ Once verified, the model is available to every simulation module.
 
 ### Step 4: Reproduce outside the app
 
-Every VPC and forest plot can be exported. Use **Download YAML Config** to save the plot configuration and **Download R Script** to save a script that regenerates the same output without the app. The **Reproducibility Bundle** download packages the script together with the helper files it needs as a single `.zip`, which is the recommended option for submission archives.
+Every VPC and forest plot can be exported. Use **Download YAML Config** to save the plot configuration and **Download R Script** to save a script that regenerates the same output without the app. The **Reproducibility Bundle** download packages the two as a single `.zip` (`vpc_config.yaml` and `vpc_script.R` for a VPC), which is the recommended option for submission archives. The script calls `library(MN2mrg)` and needs no other helper files, so the package and, for a Monolix model, a MonolixSuite installation are all you need to rerun it.
 
 <p align="center">
-  <img src="docs/get_started/07_reproducibility_bundle.png" alt="Downloadable YAML configuration and R script for reproducing a VPC outside the app" width="480">
+  <img src="docs/get_started/07_reproducibility_bundle.png" alt="The YAML configuration and the R script of a downloaded VPC bundle for the Monolix warfarin demo; paths are shown as placeholders" width="680">
 </p>
+
+The figure shows the start of each file for the warfarin demo, with the machine-specific paths replaced by `path/to/...`. The YAML records the paths of the dataset, the translated model, the Monolix project and the MonolixSuite installation, so edit them if you move the bundle to another machine. The [scripted walkthrough](#reproducing-an-in-app-result) below shows how to rerun a bundle.
 
 ---
 
