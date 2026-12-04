@@ -2196,7 +2196,7 @@ server <- function(input, output, session) {
       mlx_verify_plot_obj(res$plot)
       mlx_verify_msg(res$message)
     }, error = function(e) {
-      mlx_verify_msg(paste("Error:", e$message))
+      mlx_verify_msg(paste("Error:", conditionMessage(e)))
     })
   })
 
