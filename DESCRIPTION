@@ -1,6 +1,6 @@
 Package: MN2mrg
 Title: Translate Monolix and NONMEM Models to mrgsolve
-Version: 0.0.1.0000
+Version: 0.1.0
 Authors@R: c(
     person("Zengtao", "Wang", , "zengtao.wang@lilly.com",
            role = c("aut", "cre"),
